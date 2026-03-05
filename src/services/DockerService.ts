@@ -10,6 +10,11 @@ import {
 
 const execAsync = promisify(exec);
 
+const PORT_RANGE = {
+	min: 25565,
+	max: 65535,
+};
+
 export class DockerService {
 	private servers: Map<string, GameServer> = new Map();
 	private startTime: Date = new Date();
@@ -76,6 +81,33 @@ export class DockerService {
 			logger.error({ image, error: errorMsg }, "Failed to pull image from ACR");
 			throw error;
 		}
+	}
+
+	/**
+	 * Get a list of used ports from running containers
+	 */
+	async getUsedPorts(): Promise<number[]> {
+		// Loop through servers map and collect ports
+		const usedPorts = new Set(
+			Array.from(this.servers.values()).map((server) => server.port),
+		);
+
+		return Array.from(usedPorts);
+	}
+
+	/**
+	 * Get a free port for the game server
+	 */
+	async getFreePort(): Promise<number> {
+		// Check servers map for used ports
+		const usedPorts = await this.getUsedPorts();
+
+		// Cycle through port range to find a free port
+		for (let port = PORT_RANGE.min; port <= PORT_RANGE.max; port++) {
+			if (!usedPorts.includes(port)) return port;
+		}
+
+		throw new Error("No free ports available");
 	}
 
 	/**

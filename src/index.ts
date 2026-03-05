@@ -5,9 +5,30 @@ import {
 	CreateServerRequest,
 } from "./controllers/ServerController";
 import { GameServer, ServerManagerResponse, HealthStatus } from "./types";
+import { dockerService } from "./services/DockerService";
 
+const secret = process.env.NODE_SECRET || null;
 const port = parseInt(process.env.DAEMON_PORT || "3000", 10);
 const startTime = Date.now();
+
+/**
+ * Get bearer auth token from Elysia request context
+ */
+export const getAuthToken = (ctx: any): string | null => {
+	const authHeader = ctx.req.headers["authorization"] || "";
+	if (authHeader.startsWith("Bearer ")) {
+		return authHeader.slice(7);
+	}
+	return null;
+};
+
+/**
+ * Check if the provided token matches the expected secret
+ */
+export const isAuthenticated = (token: string | null): boolean => {
+	if (!secret || !token || token !== secret) return false;
+	return true;
+};
 
 /**
  * Health check endpoint handler
@@ -51,10 +72,59 @@ const app = new Elysia({ prefix: "/api" })
 		return getHealthStatus();
 	})
 
+	// Get a free port for new game server
+	.get("/ports/free", async (): Promise<ServerManagerResponse<number>> => {
+		try {
+			const freePort = await dockerService.getFreePort();
+			return {
+				success: true,
+				data: freePort,
+				timestamp: new Date(),
+			};
+		} catch (error) {
+			const errorMsg = error instanceof Error ? error.message : "Unknown error";
+			logger.error({ error: errorMsg }, "Failed to get free port");
+			return {
+				success: false,
+				error: errorMsg,
+				timestamp: new Date(),
+			};
+		}
+	})
+
+	// Show used ports
+	.get("/ports/used", async (): Promise<ServerManagerResponse<number[]>> => {
+		try {
+			const usedPorts = await dockerService.getUsedPorts();
+			return {
+				success: true,
+				data: usedPorts,
+				timestamp: new Date(),
+			};
+		} catch (error) {
+			const errorMsg = error instanceof Error ? error.message : "Unknown error";
+			logger.error({ error: errorMsg }, "Failed to get used ports");
+			return {
+				success: false,
+				error: errorMsg,
+				timestamp: new Date(),
+			};
+		}
+	})
+
 	// Create a new game server
 	.post(
 		"/servers",
-		async ({ body }): Promise<ServerManagerResponse<GameServer>> => {
+		async ({ body, request }): Promise<ServerManagerResponse<GameServer>> => {
+			const token = getAuthToken({ req: request });
+			if (!isAuthenticated(token)) {
+				return {
+					success: false,
+					error: "Unauthorized",
+					timestamp: new Date(),
+				};
+			}
+
 			logger.info({ method: "POST", path: "/servers" }, "Incoming request");
 			return await serverController.create(body as CreateServerRequest);
 		},
@@ -64,7 +134,16 @@ const app = new Elysia({ prefix: "/api" })
 	)
 
 	// List all game servers
-	.get("/servers", (): ServerManagerResponse<GameServer[]> => {
+	.get("/servers", ({ request }): ServerManagerResponse<GameServer[]> => {
+		const token = getAuthToken({ req: request });
+		if (!isAuthenticated(token)) {
+			return {
+				success: false,
+				error: "Unauthorized",
+				timestamp: new Date(),
+			};
+		}
+
 		logger.info({ method: "GET", path: "/servers" }, "Incoming request");
 		return serverController.list();
 	})
@@ -72,7 +151,16 @@ const app = new Elysia({ prefix: "/api" })
 	// Get server status
 	.get(
 		"/servers/:serverId/status",
-		async ({ params }): Promise<ServerManagerResponse<GameServer>> => {
+		async ({ params, request }): Promise<ServerManagerResponse<GameServer>> => {
+			const token = getAuthToken({ req: request });
+			if (!isAuthenticated(token)) {
+				return {
+					success: false,
+					error: "Unauthorized",
+					timestamp: new Date(),
+				};
+			}
+
 			logger.info(
 				{ method: "GET", path: "/servers/:serverId/status" },
 				"Incoming request",
@@ -84,7 +172,16 @@ const app = new Elysia({ prefix: "/api" })
 	// Start a game server
 	.post(
 		"/servers/:serverId/start",
-		async ({ params }): Promise<ServerManagerResponse<GameServer>> => {
+		async ({ params, request }): Promise<ServerManagerResponse<GameServer>> => {
+			const token = getAuthToken({ req: request });
+			if (!isAuthenticated(token)) {
+				return {
+					success: false,
+					error: "Unauthorized",
+					timestamp: new Date(),
+				};
+			}
+
 			logger.info(
 				{ method: "POST", path: "/servers/:serverId/start" },
 				"Incoming request",
@@ -96,7 +193,16 @@ const app = new Elysia({ prefix: "/api" })
 	// Stop a game server
 	.post(
 		"/servers/:serverId/stop",
-		async ({ params }): Promise<ServerManagerResponse<GameServer>> => {
+		async ({ params, request }): Promise<ServerManagerResponse<GameServer>> => {
+			const token = getAuthToken({ req: request });
+			if (!isAuthenticated(token)) {
+				return {
+					success: false,
+					error: "Unauthorized",
+					timestamp: new Date(),
+				};
+			}
+
 			logger.info(
 				{ method: "POST", path: "/servers/:serverId/stop" },
 				"Incoming request",
@@ -108,7 +214,16 @@ const app = new Elysia({ prefix: "/api" })
 	// Kill a game server
 	.post(
 		"/servers/:serverId/kill",
-		async ({ params }): Promise<ServerManagerResponse<void>> => {
+		async ({ params, request }): Promise<ServerManagerResponse<void>> => {
+			const token = getAuthToken({ req: request });
+			if (!isAuthenticated(token)) {
+				return {
+					success: false,
+					error: "Unauthorized",
+					timestamp: new Date(),
+				};
+			}
+
 			logger.info(
 				{ method: "POST", path: "/servers/:serverId/kill" },
 				"Incoming request",

@@ -1,10 +1,30 @@
 # Use official Node.js image as base (Alpine for smaller image size)
+FROM node:20-alpine AS builder
+
+WORKDIR /app
+
+# Copy package files
+COPY package*.json ./
+COPY tsconfig.json ./
+
+# Install all dependencies (including devDependencies for build)
+RUN npm ci
+
+# Copy source code
+COPY src ./src
+
+# Build TypeScript
+RUN npm run build
+
+# ============================================
+# Production stage
+# ============================================
 FROM node:20-alpine
 
 WORKDIR /app
 
 # Install Docker CLI and curl (needed to manage containers)
-RUN apk add --no-cache docker.io curl
+RUN apk add --no-cache docker-cli curl
 
 # Copy package files
 COPY package*.json ./
@@ -12,11 +32,11 @@ COPY package*.json ./
 # Install dependencies (production only)
 RUN npm ci --production && npm cache clean --force
 
-# Copy TypeScript build output
-COPY dist ./dist
+# Copy compiled TypeScript from builder
+COPY --from=builder /app/dist ./dist
 
 # Create non-root user for security
-RUN useradd -m -u 1000 gameserver && \
+RUN adduser -D gameserver && \
     chown -R gameserver:gameserver /app
 
 USER gameserver

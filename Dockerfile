@@ -8,7 +8,7 @@ COPY package*.json ./
 COPY tsconfig.json ./
 
 # Install all dependencies (including devDependencies for build)
-RUN npm ci
+RUN npm install
 
 # Copy source code
 COPY src ./src
@@ -30,7 +30,7 @@ RUN apk add --no-cache docker-cli curl
 COPY package*.json ./
 
 # Install dependencies (production only)
-RUN npm ci --production && npm cache clean --force
+RUN npm install --production && npm cache clean --force
 
 # Copy compiled TypeScript from builder
 COPY --from=builder /app/dist ./dist

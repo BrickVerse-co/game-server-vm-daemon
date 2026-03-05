@@ -1,0 +1,34 @@
+{
+  "name": "game-server-vm-daemon",
+  "version": "1.0.0",
+  "description": "A Dockerized TypeScript daemon for managing game servers",
+  "main": "dist/index.js",
+  "scripts": {
+    "dev": "ts-node src/index.ts",
+    "build": "tsc",
+    "start": "node dist/index.js",
+    "docker:build": "docker build -t game-server-daemon:latest .",
+    "docker:run": "docker run -d --name game-server-daemon -v /var/run/docker.sock:/var/run/docker.sock game-server-daemon:latest",
+    "docker:stop": "docker stop game-server-daemon",
+    "docker:remove": "docker rm game-server-daemon",
+    "lint": "eslint src --ext .ts",
+    "format": "prettier --write src"
+  },
+  "keywords": ["game-server", "docker", "daemon", "vm"],
+  "author": "BrickVerse",
+  "dependencies": {
+    "dotenv": "^16.0.0",
+    "elysia": "^1.0.0",
+    "pino": "^8.0.0",
+    "pino-pretty": "^10.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^20.0.0",
+    "@typescript-eslint/eslint-plugin": "^6.0.0",
+    "@typescript-eslint/parser": "^6.0.0",
+    "eslint": "^8.0.0",
+    "prettier": "^3.0.0",
+    "ts-node": "^10.0.0",
+    "typescript": "^5.0.0"
+  }
+}

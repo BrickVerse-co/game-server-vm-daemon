@@ -1,12 +1,10 @@
-# Use official Node.js image as base
-FROM node:20-ubuntu
+# Use official Node.js image as base (Alpine for smaller image size)
+FROM node:20-alpine
 
 WORKDIR /app
 
-# Install Docker CLI (needed to manage containers)
-RUN apt-get update && \
-    apt-get install -y docker.io curl && \
-    rm -rf /var/lib/apt/lists/*
+# Install Docker CLI and curl (needed to manage containers)
+RUN apk add --no-cache docker.io curl
 
 # Copy package files
 COPY package*.json ./

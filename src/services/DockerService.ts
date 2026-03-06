@@ -129,7 +129,7 @@ export class DockerService {
 			}
 
 			// Build Docker run command
-			let dockerCmd = `docker run -d --name ${serverId} -p ${config.port}:${config.port}`;
+			let dockerCmd = `docker run -d --name ${serverId} -p ${config.port}:${config.port} -e PORT=${config.port}`;
 
 			// Add environment variables
 			if (config.environment) {

@@ -32,7 +32,10 @@ export class ServerController {
 				};
 			}
 
-			logger.info({ config }, "Creating game server via API");
+			logger.info(
+				{ serverId: config.name, image: config.image, port: config.port },
+				"Creating game server via API",
+			);
 			return await dockerService.createServer(config);
 		} catch (error) {
 			const errorMsg = error instanceof Error ? error.message : "Unknown error";

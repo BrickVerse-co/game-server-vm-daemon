@@ -1,5 +1,6 @@
 import { Elysia, t } from "elysia";
 import { node } from "@elysiajs/node";
+import { timingSafeEqual } from "crypto";
 import { logger } from "./utils/logger";
 import {
 	serverController,
@@ -8,8 +9,10 @@ import {
 import { GameServer, ServerManagerResponse, HealthStatus } from "./types";
 import { dockerService } from "./services/DockerService";
 
-const secret = process.env.NODE_SECRET || null;
+const secret = process.env.NODE_SECRET?.trim();
+if (!secret) throw new Error("NODE_SECRET is required");
 const port = parseInt(process.env.DAEMON_PORT || "8080", 10);
+const worldServerImage = process.env.WORLD_SERVER_IMAGE?.trim();
 const startTime = Date.now();
 
 /**
@@ -27,19 +30,24 @@ export const getAuthToken = (request: Request): string | null => {
  * Check if the provided token matches the expected secret
  */
 export const isAuthenticated = (token: string | null): boolean => {
-	if (!secret || !token || token !== secret) return false;
-	return true;
+	if (!token) return false;
+	const actual = Buffer.from(token);
+	const expected = Buffer.from(secret);
+	return actual.length === expected.length && timingSafeEqual(actual, expected);
 };
 
 /**
  * Health check endpoint handler
  */
-const getHealthStatus = (): HealthStatus => {
+const getHealthStatus = async (requireWorldImage = false): Promise<HealthStatus> => {
+	const imageReady = !requireWorldImage
+		|| !worldServerImage
+		|| await dockerService.hasImage(worldServerImage);
 	return {
-		status: "healthy",
+		status: imageReady ? "healthy" : "degraded",
 		timestamp: new Date(),
 		uptime: Date.now() - startTime,
-		containersManaged: serverController["list"]().data?.length || 0,
+		containersManaged: await dockerService.countManagedContainers(),
 	};
 };
 
@@ -71,13 +79,20 @@ const createServerSchema = t.Object({
  */
 const app = new Elysia({ adapter: node(), prefix: "/api" })
 	// Health check endpoint
-	.get("/health", (): HealthStatus => {
+	.get("/health", async (): Promise<HealthStatus> => {
 		logger.info("Health check requested");
-		return getHealthStatus();
+		return await getHealthStatus();
+	})
+	.get("/ready", async ({ request }): Promise<HealthStatus | ServerManagerResponse<void>> => {
+		if (!isAuthenticated(getAuthToken(request)))
+			return { success: false, error: "Unauthorized", timestamp: new Date() };
+		return await getHealthStatus(true);
 	})
 
 	// Get a free port for new game server
-	.get("/ports/free", async (): Promise<ServerManagerResponse<number>> => {
+	.get("/ports/free", async ({ request }): Promise<ServerManagerResponse<number>> => {
+		if (!isAuthenticated(getAuthToken(request)))
+			return { success: false, error: "Unauthorized", timestamp: new Date() };
 		try {
 			const freePort = await dockerService.getFreePort();
 			return {
@@ -97,7 +112,9 @@ const app = new Elysia({ adapter: node(), prefix: "/api" })
 	})
 
 	// Show used ports
-	.get("/ports/used", async (): Promise<ServerManagerResponse<number[]>> => {
+	.get("/ports/used", async ({ request }): Promise<ServerManagerResponse<number[]>> => {
+		if (!isAuthenticated(getAuthToken(request)))
+			return { success: false, error: "Unauthorized", timestamp: new Date() };
 		try {
 			const usedPorts = await dockerService.getUsedPorts();
 			return {

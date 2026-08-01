@@ -52,3 +52,24 @@ jobs:
           set -euo pipefail
           docker buildx imagetools inspect \
             "${{ env.ACR_SERVER }}/${{ env.IMAGE_NAME }}:main-${{ github.run_number }}"
+
+      - name: Smoke test published daemon
+        shell: bash
+        run: |
+          set -euo pipefail
+          image="${{ env.ACR_SERVER }}/${{ env.IMAGE_NAME }}:main-${{ github.run_number }}"
+          docker pull "$image"
+          docker run -d --name daemon-smoke \
+            --group-add "$(stat -c '%g' /var/run/docker.sock)" \
+            -v /var/run/docker.sock:/var/run/docker.sock \
+            -e NODE_SECRET=smoke-test-secret \
+            -p 18080:8080 \
+            "$image"
+          trap 'docker logs daemon-smoke; docker rm -f daemon-smoke' EXIT
+          for attempt in {1..20}; do
+            if curl --fail --silent http://127.0.0.1:18080/api/health >/dev/null; then
+              exit 0
+            fi
+            sleep 1
+          done
+          exit 1

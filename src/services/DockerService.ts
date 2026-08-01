@@ -120,6 +120,26 @@ export class DockerService {
 		return Array.from(usedPorts);
 	}
 
+	async countManagedContainers(): Promise<number> {
+		const { stdout } = await execFileAsync("docker", [
+			"ps",
+			"-a",
+			"-q",
+			"--filter",
+			"label=brickverse.game-server=true",
+		]);
+		return stdout.split(/\r?\n/).filter(Boolean).length;
+	}
+
+	async hasImage(image: string): Promise<boolean> {
+		try {
+			await execFileAsync("docker", ["image", "inspect", image]);
+			return true;
+		} catch {
+			return false;
+		}
+	}
+
 	/**
 	 * Get a free port for the game server
 	 */
@@ -158,7 +178,10 @@ export class DockerService {
 				throw new Error("Invalid container port");
 			const protocol = config.protocol ?? "tcp";
 
-			logger.info({ config, serverId }, "Creating game server");
+			logger.info(
+				{ serverId, image: config.image, port: config.port },
+				"Creating game server",
+			);
 
 			// Pull from ACR if registry provided
 			let imageName = config.image;

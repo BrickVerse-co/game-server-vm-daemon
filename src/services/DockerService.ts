@@ -94,10 +94,21 @@ export class DockerService {
 	 * Get a list of used ports from running containers
 	 */
 	async getUsedPorts(): Promise<number[]> {
-		// Loop through servers map and collect ports
 		const usedPorts = new Set(
 			Array.from(this.servers.values()).map((server) => server.port),
 		);
+		const { stdout } = await execFileAsync("docker", [
+			"ps",
+			"-a",
+			"--filter",
+			"label=brickverse.game-server=true",
+			"--format",
+			'{{.Label "brickverse.host-port"}}',
+		]);
+		for (const value of stdout.split(/\r?\n/)) {
+			const port = Number.parseInt(value, 10);
+			if (Number.isInteger(port)) usedPorts.add(port);
+		}
 
 		return Array.from(usedPorts);
 	}

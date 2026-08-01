@@ -15,8 +15,8 @@ const startTime = Date.now();
 /**
  * Get bearer auth token from Elysia request context
  */
-export const getAuthToken = (ctx: any): string | null => {
-	const authHeader = ctx.req.headers["authorization"] || "";
+export const getAuthToken = (request: Request): string | null => {
+	const authHeader = request.headers.get("authorization") || "";
 	if (authHeader.startsWith("Bearer ")) {
 		return authHeader.slice(7);
 	}
@@ -120,7 +120,7 @@ const app = new Elysia({ adapter: node(), prefix: "/api" })
 	.post(
 		"/servers",
 		async ({ body, request }): Promise<ServerManagerResponse<GameServer>> => {
-			const token = getAuthToken({ req: request });
+			const token = getAuthToken(request);
 			if (!isAuthenticated(token)) {
 				return {
 					success: false,
@@ -139,7 +139,7 @@ const app = new Elysia({ adapter: node(), prefix: "/api" })
 
 	// List all game servers
 	.get("/servers", ({ request }): ServerManagerResponse<GameServer[]> => {
-		const token = getAuthToken({ req: request });
+		const token = getAuthToken(request);
 		if (!isAuthenticated(token)) {
 			return {
 				success: false,
@@ -156,7 +156,7 @@ const app = new Elysia({ adapter: node(), prefix: "/api" })
 	.get(
 		"/servers/:serverId/status",
 		async ({ params, request }): Promise<ServerManagerResponse<GameServer>> => {
-			const token = getAuthToken({ req: request });
+			const token = getAuthToken(request);
 			if (!isAuthenticated(token)) {
 				return {
 					success: false,
@@ -177,7 +177,7 @@ const app = new Elysia({ adapter: node(), prefix: "/api" })
 	.post(
 		"/servers/:serverId/start",
 		async ({ params, request }): Promise<ServerManagerResponse<GameServer>> => {
-			const token = getAuthToken({ req: request });
+			const token = getAuthToken(request);
 			if (!isAuthenticated(token)) {
 				return {
 					success: false,
@@ -198,7 +198,7 @@ const app = new Elysia({ adapter: node(), prefix: "/api" })
 	.post(
 		"/servers/:serverId/stop",
 		async ({ params, request }): Promise<ServerManagerResponse<GameServer>> => {
-			const token = getAuthToken({ req: request });
+			const token = getAuthToken(request);
 			if (!isAuthenticated(token)) {
 				return {
 					success: false,
@@ -219,7 +219,7 @@ const app = new Elysia({ adapter: node(), prefix: "/api" })
 	.post(
 		"/servers/:serverId/kill",
 		async ({ params, request }): Promise<ServerManagerResponse<void>> => {
-			const token = getAuthToken({ req: request });
+			const token = getAuthToken(request);
 			if (!isAuthenticated(token)) {
 				return {
 					success: false,

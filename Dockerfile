@@ -1,5 +1,5 @@
 # Use official Node.js image as base (Alpine for smaller image size)
-FROM node:20-alpine AS builder
+FROM node:24-alpine AS builder
 
 WORKDIR /app
 
@@ -8,7 +8,7 @@ COPY package*.json ./
 COPY tsconfig.json ./
 
 # Install all dependencies (including devDependencies for build)
-RUN npm install
+RUN npm ci
 
 # Copy source code
 COPY src ./src
@@ -19,7 +19,7 @@ RUN npm run build
 # ============================================
 # Production stage
 # ============================================
-FROM node:20-alpine
+FROM node:24-alpine
 
 WORKDIR /app
 
@@ -30,7 +30,7 @@ RUN apk add --no-cache docker-cli curl
 COPY package*.json ./
 
 # Install dependencies (production only)
-RUN npm install --production && npm cache clean --force
+RUN npm ci --omit=dev && npm cache clean --force
 
 # Copy compiled TypeScript from builder
 COPY --from=builder /app/dist ./dist

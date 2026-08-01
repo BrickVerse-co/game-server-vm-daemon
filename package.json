@@ -26,7 +26,8 @@
     "dotenv": "^16.0.0",
     "elysia": "^1.0.0",
     "pino": "^8.0.0",
-    "pino-pretty": "^10.0.0"
+    "pino-pretty": "^10.0.0",
+    "srvx": "^0.12.5"
   },
   "devDependencies": {
     "@types/node": "^20.0.0",

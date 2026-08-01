@@ -31,6 +31,7 @@ COPY package*.json ./
 
 # Install dependencies (production only)
 RUN npm ci --omit=dev && npm cache clean --force
+RUN node -e "Promise.all([import('@elysiajs/node'), import('srvx')])"
 
 # Copy compiled TypeScript from builder
 COPY --from=builder /app/dist ./dist

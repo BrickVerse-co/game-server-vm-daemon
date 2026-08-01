@@ -13,6 +13,12 @@ export interface ACRConfig {
 export interface GameServerConfig {
 	name: string;
 	image: string;
+	/** Port exposed by the game server inside its container. Defaults to port. */
+	containerPort?: number;
+	/** Docker port mapping protocol. Defaults to tcp for backwards compatibility. */
+	protocol?: "tcp" | "udp";
+	/** Arguments appended to the image ENTRYPOINT. */
+	command?: string[];
 	port: number;
 	environment?: Record<string, string>;
 	volumes?: string[];

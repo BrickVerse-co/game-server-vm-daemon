@@ -1,4 +1,4 @@
-import { exec } from "child_process";
+import { execFile, spawn } from "child_process";
 import { promisify } from "util";
 import { logger } from "../utils/logger";
 import {
@@ -8,7 +8,19 @@ import {
 	ACRConfig,
 } from "../types";
 
-const execAsync = promisify(exec);
+const execFileAsync = promisify(execFile);
+
+const runWithInput = (command: string, args: string[], input: string) =>
+	new Promise<void>((resolve, reject) => {
+		const child = spawn(command, args, { stdio: ["pipe", "ignore", "pipe"] });
+		let stderr = "";
+		child.stderr.on("data", (chunk) => (stderr += chunk.toString()));
+		child.on("error", reject);
+		child.on("close", (code) =>
+			code === 0 ? resolve() : reject(new Error(stderr || `${command} exited with code ${code}`)),
+		);
+		child.stdin.end(input);
+	});
 
 const PORT_RANGE = {
 	min: 25565,
@@ -29,16 +41,11 @@ export class DockerService {
 				"Authenticating with ACR",
 			);
 
-			const { stderr } = await execAsync(
-				`echo "${registry.password}" | docker login -u "${registry.username}" --password-stdin "${registry.registryUrl}"`,
-				{
-					shell: "/bin/bash",
-				},
+			await runWithInput(
+				"docker",
+				["login", "-u", registry.username, "--password-stdin", registry.registryUrl],
+				registry.password,
 			);
-
-			if (stderr && !stderr.includes("Login Succeeded")) {
-				throw new Error(`ACR login failed: ${stderr}`);
-			}
 
 			logger.info(
 				{ registryUrl: registry.registryUrl },
@@ -70,7 +77,7 @@ export class DockerService {
 			await this.authenticateWithACR(registry);
 
 			const fullImageName = `${registry.registryUrl}/${image}`;
-			await execAsync(`docker pull ${fullImageName}`);
+			await execFileAsync("docker", ["pull", fullImageName]);
 
 			logger.info(
 				{ image: fullImageName },
@@ -117,7 +124,15 @@ export class DockerService {
 		config: GameServerConfig,
 	): Promise<ServerManagerResponse<GameServer>> {
 		try {
-			const serverId = `${config.name}-${Date.now()}`;
+			const serverId = config.name;
+			if (!/^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(serverId))
+				throw new Error("Invalid server name");
+			if (!Number.isInteger(config.port) || config.port < 1 || config.port > 65535)
+				throw new Error("Invalid host port");
+			const containerPort = config.containerPort ?? config.port;
+			if (!Number.isInteger(containerPort) || containerPort < 1 || containerPort > 65535)
+				throw new Error("Invalid container port");
+			const protocol = config.protocol ?? "tcp";
 
 			logger.info({ config, serverId }, "Creating game server");
 
@@ -128,31 +143,35 @@ export class DockerService {
 				imageName = `${config.registry.registryUrl}/${config.image}`;
 			}
 
-			// Build Docker run command
-			let dockerCmd = `docker run -d --name ${serverId} -p ${config.port}:${config.port}`;
+			const dockerArgs = [
+				"run", "-d", "--name", serverId, "--restart", "unless-stopped",
+				"--label", "brickverse.game-server=true",
+				"--label", `brickverse.host-port=${config.port}`,
+				"-p", `${config.port}:${containerPort}/${protocol}`,
+			];
 
 			// Add environment variables
 			if (config.environment) {
 				for (const [key, value] of Object.entries(config.environment)) {
-					dockerCmd += ` -e ${key}="${value}"`;
+					dockerArgs.push("-e", `${key}=${value}`);
 				}
 			}
 
 			// Add volumes
 			if (config.volumes) {
 				for (const volume of config.volumes) {
-					dockerCmd += ` -v ${volume}`;
+					dockerArgs.push("-v", volume);
 				}
 			}
 
 			// Add resource limits
-			if (config.memory) dockerCmd += ` -m ${config.memory}`;
-			if (config.cpus) dockerCmd += ` --cpus ${config.cpus}`;
+			if (config.memory) dockerArgs.push("-m", config.memory);
+			if (config.cpus) dockerArgs.push("--cpus", config.cpus);
 
 			// Add image
-			dockerCmd += ` ${imageName}`;
+			dockerArgs.push(imageName, ...(config.command ?? []));
 
-			const { stdout } = await execAsync(dockerCmd);
+			const { stdout } = await execFileAsync("docker", dockerArgs);
 			const containerId = stdout.trim();
 
 			const server: GameServer = {
@@ -196,7 +215,7 @@ export class DockerService {
 		try {
 			logger.info({ serverId }, "Starting game server");
 
-			await execAsync(`docker start ${serverId}`);
+			await execFileAsync("docker", ["start", serverId]);
 
 			const server = this.servers.get(serverId);
 			if (server) {
@@ -234,7 +253,7 @@ export class DockerService {
 		try {
 			logger.info({ serverId }, "Stopping game server");
 
-			await execAsync(`docker stop ${serverId}`);
+			await execFileAsync("docker", ["stop", serverId]);
 
 			const server = this.servers.get(serverId);
 			if (server) {
@@ -267,8 +286,7 @@ export class DockerService {
 		try {
 			logger.info({ serverId }, "Killing game server");
 
-			await execAsync(`docker kill ${serverId}`);
-			await execAsync(`docker rm ${serverId}`);
+			await execFileAsync("docker", ["rm", "-f", serverId]);
 
 			this.servers.delete(serverId);
 
@@ -296,9 +314,9 @@ export class DockerService {
 		serverId: string,
 	): Promise<ServerManagerResponse<GameServer>> {
 		try {
-			const { stdout } = await execAsync(
-				`docker inspect --format='{{.State.Status}}' ${serverId}`,
-			);
+			const { stdout } = await execFileAsync("docker", [
+				"inspect", "--format={{.State.Status}}", serverId,
+			]);
 			const dockerStatus = stdout.trim();
 
 			const server = this.servers.get(serverId);

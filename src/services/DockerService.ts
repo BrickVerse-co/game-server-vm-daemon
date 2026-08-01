@@ -29,6 +29,8 @@ const PORT_RANGE = {
 
 export class DockerService {
 	private servers: Map<string, GameServer> = new Map();
+	private portReservations: Map<number, number> = new Map();
+	private activeCreatePorts: Set<number> = new Set();
 	private startTime: Date = new Date();
 
 	/**
@@ -94,9 +96,14 @@ export class DockerService {
 	 * Get a list of used ports from running containers
 	 */
 	async getUsedPorts(): Promise<number[]> {
+		const now = Date.now();
+		for (const [port, expiresAt] of this.portReservations) {
+			if (expiresAt <= now) this.portReservations.delete(port);
+		}
 		const usedPorts = new Set(
 			Array.from(this.servers.values()).map((server) => server.port),
 		);
+		for (const port of this.portReservations.keys()) usedPorts.add(port);
 		const { stdout } = await execFileAsync("docker", [
 			"ps",
 			"-a",
@@ -122,7 +129,10 @@ export class DockerService {
 
 		// Cycle through port range to find a free port
 		for (let port = PORT_RANGE.min; port <= PORT_RANGE.max; port++) {
-			if (!usedPorts.includes(port)) return port;
+			if (!usedPorts.includes(port)) {
+				this.portReservations.set(port, Date.now() + 30_000);
+				return port;
+			}
 		}
 
 		throw new Error("No free ports available");
@@ -140,6 +150,9 @@ export class DockerService {
 				throw new Error("Invalid server name");
 			if (!Number.isInteger(config.port) || config.port < 1 || config.port > 65535)
 				throw new Error("Invalid host port");
+			if (this.activeCreatePorts.has(config.port))
+				throw new Error(`Host port ${config.port} is already being assigned`);
+			this.activeCreatePorts.add(config.port);
 			const containerPort = config.containerPort ?? config.port;
 			if (!Number.isInteger(containerPort) || containerPort < 1 || containerPort > 65535)
 				throw new Error("Invalid container port");
@@ -214,6 +227,9 @@ export class DockerService {
 				error: errorMsg,
 				timestamp: new Date(),
 			};
+		} finally {
+			this.activeCreatePorts.delete(config.port);
+			this.portReservations.delete(config.port);
 		}
 	}
 
@@ -297,7 +313,12 @@ export class DockerService {
 		try {
 			logger.info({ serverId }, "Killing game server");
 
-			await execFileAsync("docker", ["rm", "-f", serverId]);
+			try {
+				await execFileAsync("docker", ["rm", "-f", serverId]);
+			} catch (error) {
+				const stderr = String((error as { stderr?: string }).stderr ?? "");
+				if (!stderr.toLowerCase().includes("no such container")) throw error;
+			}
 
 			this.servers.delete(serverId);
 

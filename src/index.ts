@@ -1,4 +1,5 @@
 import { Elysia, t } from "elysia";
+import { node } from "@elysiajs/node";
 import { logger } from "./utils/logger";
 import {
 	serverController,
@@ -8,7 +9,7 @@ import { GameServer, ServerManagerResponse, HealthStatus } from "./types";
 import { dockerService } from "./services/DockerService";
 
 const secret = process.env.NODE_SECRET || null;
-const port = parseInt(process.env.DAEMON_PORT || "3000", 10);
+const port = parseInt(process.env.DAEMON_PORT || "8080", 10);
 const startTime = Date.now();
 
 /**
@@ -68,7 +69,7 @@ const createServerSchema = t.Object({
 /**
  * Initialize Elysia app with typed routes
  */
-const app = new Elysia({ prefix: "/api" })
+const app = new Elysia({ adapter: node(), prefix: "/api" })
 	// Health check endpoint
 	.get("/health", (): HealthStatus => {
 		logger.info("Health check requested");

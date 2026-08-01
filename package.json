@@ -14,9 +14,15 @@
     "lint": "eslint src --ext .ts",
     "format": "prettier --write src"
   },
-  "keywords": ["game-server", "docker", "daemon", "vm"],
+  "keywords": [
+    "game-server",
+    "docker",
+    "daemon",
+    "vm"
+  ],
   "author": "BrickVerse",
   "dependencies": {
+    "@elysiajs/node": "^1.4.3",
     "dotenv": "^16.0.0",
     "elysia": "^1.0.0",
     "pino": "^8.0.0",

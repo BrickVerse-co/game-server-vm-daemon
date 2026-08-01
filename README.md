@@ -67,7 +67,7 @@ cp .env.example .env
 
 **Required Configuration:**
 ```env
-DAEMON_PORT=3000
+DAEMON_PORT=8080
 NODE_ENV=production
 LOG_LEVEL=info
 ```
@@ -113,7 +113,7 @@ ACR_PASSWORD=<password>
 
 ### Base URL
 ```
-http://localhost:3000/api
+http://localhost:8080/api
 ```
 
 ### 1. Health Check
@@ -270,7 +270,7 @@ POST /servers/{serverId}/kill
 
 ```bash
 # Create a game server
-curl -X POST http://localhost:3000/api/servers \
+curl -X POST http://localhost:8080/api/servers \
   -H "Content-Type: application/json" \
   -d '{
     "name": "my-game",
@@ -286,19 +286,19 @@ curl -X POST http://localhost:3000/api/servers \
   }'
 
 # List all servers
-curl http://localhost:3000/api/servers
+curl http://localhost:8080/api/servers
 
 # Check health
-curl http://localhost:3000/api/health
+curl http://localhost:8080/api/health
 
 # Start a server
-curl -X POST http://localhost:3000/api/servers/{serverId}/start
+curl -X POST http://localhost:8080/api/servers/{serverId}/start
 
 # Stop a server
-curl -X POST http://localhost:3000/api/servers/{serverId}/stop
+curl -X POST http://localhost:8080/api/servers/{serverId}/stop
 
 # Kill a server
-curl -X POST http://localhost:3000/api/servers/{serverId}/kill
+curl -X POST http://localhost:8080/api/servers/{serverId}/kill
 ```
 
 ### TypeScript/Node.js
@@ -307,7 +307,7 @@ curl -X POST http://localhost:3000/api/servers/{serverId}/kill
 import { GameServerConfig, ACRConfig } from './src/types';
 
 const createGameServer = async (config: GameServerConfig) => {
-  const response = await fetch('http://localhost:3000/api/servers', {
+  const response = await fetch('http://localhost:8080/api/servers', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(config)
@@ -320,7 +320,7 @@ const createGameServer = async (config: GameServerConfig) => {
 const config: GameServerConfig = {
   name: 'my-game-server',
   image: 'my-game:v1.0.0',
-  port: 3000,
+  port: 8080,
   memory: '1g',
   cpus: '1',
   environment: {

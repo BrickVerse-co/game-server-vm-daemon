@@ -398,6 +398,31 @@ export class DockerService {
 		}
 	}
 
+	async getServerLogs(
+		serverId: string,
+		tail = 500,
+	): Promise<ServerManagerResponse<string>> {
+		try {
+			const safeTail = Math.max(1, Math.min(Math.trunc(tail), 5000));
+			const { stdout, stderr } = await execFileAsync("docker", [
+				"logs",
+				"--timestamps",
+				"--tail",
+				String(safeTail),
+				serverId,
+			], { maxBuffer: 5 * 1024 * 1024 });
+			return {
+				success: true,
+				data: `${stdout}${stderr}`,
+				timestamp: new Date(),
+			};
+		} catch (error) {
+			const errorMsg = error instanceof Error ? error.message : "Unknown error";
+			logger.error({ serverId, error: errorMsg }, "Failed to get server logs");
+			return { success: false, error: errorMsg, timestamp: new Date() };
+		}
+	}
+
 	/**
 	 * List all tracked game servers
 	 */

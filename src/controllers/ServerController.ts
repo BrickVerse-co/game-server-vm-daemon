@@ -168,6 +168,13 @@ export class ServerController {
 		}
 	}
 
+	async logs(params: { serverId: string }, tail?: number): Promise<ServerManagerResponse<string>> {
+		if (!params.serverId) {
+			return { success: false, error: "serverId is required", timestamp: new Date() };
+		}
+		return dockerService.getServerLogs(params.serverId, tail);
+	}
+
 	/**
 	 * List all game servers
 	 */

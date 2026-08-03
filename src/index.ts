@@ -190,6 +190,20 @@ const app = new Elysia({ adapter: node(), prefix: "/api" })
 		},
 	)
 
+	.get(
+		"/servers/:serverId/logs",
+		async ({ params, query, request }): Promise<ServerManagerResponse<string>> => {
+			const token = getAuthToken(request);
+			if (!isAuthenticated(token)) {
+				return { success: false, error: "Unauthorized", timestamp: new Date() };
+			}
+			return serverController.logs(
+				params as { serverId: string },
+				Number((query as { tail?: string }).tail ?? 500),
+			);
+		},
+	)
+
 	// Start a game server
 	.post(
 		"/servers/:serverId/start",

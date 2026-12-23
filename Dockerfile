@@ -37,7 +37,8 @@ RUN node -e "Promise.all([import('@elysiajs/node'), import('srvx')])"
 COPY --from=builder /app/dist ./dist
 
 # Create non-root user for security
-RUN adduser -D gameserver && \
+RUN adduser -D -u 10001 gameserver && \
+	mkdir -p /app/data && \
     chown -R gameserver:gameserver /app
 
 USER gameserver

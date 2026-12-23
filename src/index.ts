@@ -1,6 +1,5 @@
 import { Elysia, t } from "elysia";
 import { node } from "@elysiajs/node";
-import { timingSafeEqual } from "crypto";
 import { logger } from "./utils/logger";
 import {
 	serverController,
@@ -8,11 +7,17 @@ import {
 } from "./controllers/ServerController";
 import { GameServer, ServerManagerResponse, HealthStatus } from "./types";
 import { dockerService } from "./services/DockerService";
+import { AuthService } from "./services/AuthService";
 
 const secret = process.env.NODE_SECRET?.trim();
 if (!secret) throw new Error("NODE_SECRET is required");
+const authService = new AuthService(secret);
 const port = parseInt(process.env.DAEMON_PORT || "8080", 10);
 const worldServerImage = process.env.WORLD_SERVER_IMAGE?.trim();
+const nodeId = process.env.NODE_ID?.trim();
+const controlPlaneUrl = process.env.CONTROL_PLANE_URL?.replace(/\/$/, "");
+const heartbeatIntervalMs = Math.max(5_000, Number(process.env.HEARTBEAT_INTERVAL_MS ?? "15000"));
+const warmPoolSize = Math.max(0, Number.parseInt(process.env.WARM_POOL_SIZE || "0", 10));
 const startTime = Date.now();
 
 /**
@@ -30,10 +35,7 @@ export const getAuthToken = (request: Request): string | null => {
  * Check if the provided token matches the expected secret
  */
 export const isAuthenticated = (token: string | null): boolean => {
-	if (!token) return false;
-	const actual = Buffer.from(token);
-	const expected = Buffer.from(secret);
-	return actual.length === expected.length && timingSafeEqual(actual, expected);
+	return authService.isAuthenticated(token);
 };
 
 /**
@@ -65,13 +67,11 @@ const createServerSchema = t.Object({
 	volumes: t.Optional(t.Array(t.String())),
 	memory: t.Optional(t.String()),
 	cpus: t.Optional(t.String()),
-	registry: t.Optional(
-		t.Object({
-			registryUrl: t.String(),
-			username: t.String(),
-			password: t.String(),
-		}),
-	),
+});
+
+const rotateSecretSchema = t.Object({
+	newSecret: t.String({ minLength: 32, maxLength: 256 }),
+	graceSeconds: t.Number({ minimum: 60, maximum: 86400 }),
 });
 
 /**
@@ -88,6 +88,13 @@ const app = new Elysia({ adapter: node(), prefix: "/api" })
 			return { success: false, error: "Unauthorized", timestamp: new Date() };
 		return await getHealthStatus(true);
 	})
+	.post("/auth/rotate", ({ body, request }): ServerManagerResponse<void> => {
+		if (!isAuthenticated(getAuthToken(request)))
+			return { success: false, error: "Unauthorized", timestamp: new Date() };
+		authService.rotate(body.newSecret, body.graceSeconds);
+		logger.info("Node authentication secret rotated");
+		return { success: true, timestamp: new Date() };
+	}, { body: rotateSecretSchema })
 
 	// Get a free port for new game server
 	.get("/ports/free", async ({ request }): Promise<ServerManagerResponse<number>> => {
@@ -282,13 +289,55 @@ app.listen(port, () => {
 	logger.info({ port }, "Game Server Daemon started");
 });
 
+let heartbeatTimer: ReturnType<typeof setTimeout> | undefined;
+async function sendHeartbeat(): Promise<void> {
+	if (!nodeId || !controlPlaneUrl) return;
+	try {
+		const health = await getHealthStatus(true);
+		const response = await fetch(`${controlPlaneUrl}/api/v3/world-nodes/${encodeURIComponent(nodeId)}/heartbeat`, {
+			method: "POST",
+			headers: {
+				Authorization: `Bearer ${authService.currentSecret}`,
+				"Content-Type": "application/json",
+			},
+			body: JSON.stringify({
+				status: health.status,
+				uptime: health.uptime,
+				containersManaged: health.containersManaged,
+			}),
+			signal: AbortSignal.timeout(10_000),
+		});
+		if (!response.ok) throw new Error(`control plane returned ${response.status}`);
+	} catch (error) {
+		logger.warn({ error: error instanceof Error ? error.message : String(error) }, "Node heartbeat failed");
+	} finally {
+		heartbeatTimer = setTimeout(() => void sendHeartbeat(), heartbeatIntervalMs);
+		heartbeatTimer.unref?.();
+	}
+}
+if (nodeId && controlPlaneUrl) void sendHeartbeat();
+else logger.warn("NODE_ID or CONTROL_PLANE_URL is unset; outbound heartbeats are disabled");
+
+let warmPoolTimer: ReturnType<typeof setInterval> | undefined;
+if (worldServerImage && warmPoolSize > 0) {
+	const maintainWarmPool = () => void dockerService.maintainWarmPool(worldServerImage, warmPoolSize)
+		.catch((error) => logger.error({ error }, "Failed to maintain warm runtime pool"));
+	maintainWarmPool();
+	warmPoolTimer = setInterval(maintainWarmPool, 15_000);
+	warmPoolTimer.unref?.();
+}
+
 // Graceful shutdown handlers
 process.on("SIGTERM", () => {
+	if (heartbeatTimer) clearTimeout(heartbeatTimer);
+	if (warmPoolTimer) clearInterval(warmPoolTimer);
 	logger.info("SIGTERM signal received: shutting down");
 	process.exit(0);
 });
 
 process.on("SIGINT", () => {
+	if (heartbeatTimer) clearTimeout(heartbeatTimer);
+	if (warmPoolTimer) clearInterval(warmPoolTimer);
 	logger.info("SIGINT signal received: shutting down");
 	process.exit(0);
 });

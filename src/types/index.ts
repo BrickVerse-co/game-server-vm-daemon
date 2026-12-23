@@ -1,13 +1,4 @@
 /**
- * Azure Container Registry configuration
- */
-export interface ACRConfig {
-	registryUrl: string;
-	username: string;
-	password: string;
-}
-
-/**
  * Game server configuration
  */
 export interface GameServerConfig {
@@ -24,7 +15,6 @@ export interface GameServerConfig {
 	volumes?: string[];
 	memory?: string;
 	cpus?: string;
-	registry?: ACRConfig;
 }
 
 /**

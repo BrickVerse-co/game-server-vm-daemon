@@ -3,16 +3,13 @@ import {
 	GameServer,
 	GameServerConfig,
 	ServerManagerResponse,
-	ACRConfig,
 } from "../types";
 import { logger } from "../utils/logger";
 
 /**
  * Request body types for Elysia controller
  */
-export interface CreateServerRequest extends GameServerConfig {
-	registry?: ACRConfig;
-}
+export interface CreateServerRequest extends GameServerConfig {}
 
 export class ServerController {
 	/**

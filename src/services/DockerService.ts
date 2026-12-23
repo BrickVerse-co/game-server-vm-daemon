@@ -1,95 +1,43 @@
-import { execFile, spawn } from "child_process";
+import { execFile } from "child_process";
 import { promisify } from "util";
+import { writeFile, unlink } from "fs/promises";
+import { tmpdir } from "os";
+import { join } from "path";
+import { randomUUID } from "crypto";
 import { logger } from "../utils/logger";
 import {
 	GameServer,
 	GameServerConfig,
 	ServerManagerResponse,
-	ACRConfig,
 } from "../types";
 
 const execFileAsync = promisify(execFile);
 
-const runWithInput = (command: string, args: string[], input: string) =>
-	new Promise<void>((resolve, reject) => {
-		const child = spawn(command, args, { stdio: ["pipe", "ignore", "pipe"] });
-		let stderr = "";
-		child.stderr.on("data", (chunk) => (stderr += chunk.toString()));
-		child.on("error", reject);
-		child.on("close", (code) =>
-			code === 0 ? resolve() : reject(new Error(stderr || `${command} exited with code ${code}`)),
-		);
-		child.stdin.end(input);
-	});
-
 const PORT_RANGE = {
-	min: 25565,
-	max: 65535,
+	min: Number.parseInt(process.env.GAME_PORT_START || "30000", 10),
+	max: Number.parseInt(process.env.GAME_PORT_END || "31999", 10),
 };
+
+if (!Number.isInteger(PORT_RANGE.min) || !Number.isInteger(PORT_RANGE.max)
+	|| PORT_RANGE.min < 1024 || PORT_RANGE.max > 65535 || PORT_RANGE.min > PORT_RANGE.max)
+	throw new Error("GAME_PORT_START/GAME_PORT_END must define a valid UDP port range");
 
 export class DockerService {
 	private servers: Map<string, GameServer> = new Map();
 	private portReservations: Map<number, number> = new Map();
 	private activeCreatePorts: Set<number> = new Set();
 	private startTime: Date = new Date();
+	private warmPoolOperation?: Promise<void>;
 
-	/**
-	 * Authenticate with Azure Container Registry
-	 */
-	private async authenticateWithACR(registry: ACRConfig): Promise<void> {
-		try {
-			logger.info(
-				{ registryUrl: registry.registryUrl },
-				"Authenticating with ACR",
-			);
-
-			await runWithInput(
-				"docker",
-				["login", "-u", registry.username, "--password-stdin", registry.registryUrl],
-				registry.password,
-			);
-
-			logger.info(
-				{ registryUrl: registry.registryUrl },
-				"ACR authentication successful",
-			);
-		} catch (error) {
-			const errorMsg = error instanceof Error ? error.message : "Unknown error";
-			logger.error(
-				{ registryUrl: registry.registryUrl, error: errorMsg },
-				"ACR authentication failed",
-			);
-			throw error;
-		}
-	}
-
-	/**
-	 * Pull image from ACR
-	 */
-	private async pullImageFromACR(
-		image: string,
-		registry: ACRConfig,
-	): Promise<void> {
-		try {
-			logger.info(
-				{ image, registryUrl: registry.registryUrl },
-				"Pulling image from ACR",
-			);
-
-			await this.authenticateWithACR(registry);
-
-			const fullImageName = `${registry.registryUrl}/${image}`;
-			await execFileAsync("docker", ["pull", fullImageName]);
-
-			logger.info(
-				{ image: fullImageName },
-				"Image pulled successfully from ACR",
-			);
-		} catch (error) {
-			const errorMsg = error instanceof Error ? error.message : "Unknown error";
-			logger.error({ image, error: errorMsg }, "Failed to pull image from ACR");
-			throw error;
-		}
+	private async listWarmRuntimes(): Promise<Array<{ name: string; port: number; image: string }>> {
+		const { stdout } = await execFileAsync("docker", [
+			"ps", "--filter", "label=brickverse.warm-runtime=true",
+			"--format", '{{.Names}}\t{{.Label "brickverse.host-port"}}\t{{.Image}}',
+		]);
+		return stdout.split(/\r?\n/).filter(Boolean).map((line) => {
+			const [name, portText, image] = line.split("\t");
+			return { name, port: Number.parseInt(portText, 10), image };
+		}).filter((runtime) => runtime.name.startsWith("brickverse-warm-") && Number.isInteger(runtime.port));
 	}
 
 	/**
@@ -144,7 +92,17 @@ export class DockerService {
 	 * Get a free port for the game server
 	 */
 	async getFreePort(): Promise<number> {
-		// Check servers map for used ports
+		const warmRuntimes = await this.listWarmRuntimes();
+		for (const runtime of warmRuntimes) {
+			if (!this.portReservations.has(runtime.port) && !this.activeCreatePorts.has(runtime.port)) {
+				this.portReservations.set(runtime.port, Date.now() + 30_000);
+				return runtime.port;
+			}
+		}
+		return this.reserveUnusedPort();
+	}
+
+	private async reserveUnusedPort(): Promise<number> {
 		const usedPorts = await this.getUsedPorts();
 
 		// Cycle through port range to find a free port
@@ -156,6 +114,95 @@ export class DockerService {
 		}
 
 		throw new Error("No free ports available");
+	}
+
+	async maintainWarmPool(image: string, targetSize: number): Promise<void> {
+		if (targetSize <= 0) return;
+		if (this.warmPoolOperation) return this.warmPoolOperation;
+		this.warmPoolOperation = this.maintainWarmPoolInternal(image, targetSize)
+			.finally(() => { this.warmPoolOperation = undefined; });
+		return this.warmPoolOperation;
+	}
+
+	private async maintainWarmPoolInternal(image: string, targetSize: number): Promise<void> {
+		const { stdout: allWarmOutput } = await execFileAsync("docker", [
+			"ps", "-a", "--filter", "label=brickverse.warm-runtime=true",
+			"--format", "{{.Names}}\t{{.State}}",
+		]);
+		for (const line of allWarmOutput.split(/\r?\n/).filter(Boolean)) {
+			const [name, state] = line.split("\t");
+			if (name.startsWith("brickverse-warm-") && state !== "running") {
+				logger.warn({ runtime: name, state }, "Removing failed warm runtime");
+				await execFileAsync("docker", ["rm", "-f", name]);
+			}
+		}
+		const runtimes = await this.listWarmRuntimes();
+		for (const runtime of runtimes.filter((candidate) => candidate.image !== image)) {
+			logger.info({ runtime: runtime.name, image: runtime.image }, "Removing stale warm runtime");
+			await execFileAsync("docker", ["rm", "-f", runtime.name]);
+		}
+		let current = (await this.listWarmRuntimes()).filter((runtime) => runtime.image === image);
+		const { stdout: assignedOutput } = await execFileAsync("docker", [
+			"ps", "-a", "--filter", "label=brickverse.game-server=true", "--format", "{{.Names}}",
+		]);
+		const assignedCount = assignedOutput.split(/\r?\n/)
+			.filter((name) => name && !name.startsWith("brickverse-warm-")).length;
+		const maxServers = Math.max(1, Number.parseInt(process.env.NODE_MAX_SERVERS || "5", 10));
+		const desiredSize = Math.min(targetSize, Math.max(0, maxServers - assignedCount));
+		for (const runtime of current.slice(desiredSize)) {
+			logger.info({ runtime: runtime.name, port: runtime.port }, "Reducing warm runtime pool");
+			await execFileAsync("docker", ["rm", "-f", runtime.name]);
+		}
+		current = current.slice(0, desiredSize);
+		const internalPort = Number.parseInt(process.env.WORLD_SERVER_INTERNAL_PORT || "24221", 10);
+		const memory = process.env.WARM_RUNTIME_MEMORY || "2g";
+		const cpus = process.env.WARM_RUNTIME_CPUS || "2";
+		for (let index = current.length; index < desiredSize; index++) {
+			const port = await this.reserveUnusedPort();
+			const name = `brickverse-warm-${randomUUID()}`;
+			try {
+				await execFileAsync("docker", [
+					"run", "-d", "--name", name, "--restart", "unless-stopped",
+					"--label", "brickverse.game-server=true",
+					"--label", "brickverse.warm-runtime=true",
+					"--label", `brickverse.host-port=${port}`,
+					"-p", `${port}:${internalPort}/udp`, "-m", memory, "--cpus", cpus,
+					image, "-network", "server", "-warm-pool", "-port", String(internalPort),
+				]);
+				logger.info({ name, port, image }, "Warm world runtime started");
+			} finally {
+				this.portReservations.delete(port);
+			}
+		}
+	}
+
+	private async claimWarmRuntime(config: GameServerConfig): Promise<GameServer | null> {
+		const runtime = (await this.listWarmRuntimes())
+			.find((candidate) => candidate.port === config.port && candidate.image === config.image);
+		if (!runtime) return null;
+		await execFileAsync("docker", ["rename", runtime.name, config.name]);
+		const assignmentPath = join(tmpdir(), `brickverse-assignment-${randomUUID()}.env`);
+		const token = config.command?.find((value, index, values) => values[index - 1] === "-token");
+		if (!token) throw new Error("Warm runtime assignment requires a host token");
+		try {
+			await writeFile(assignmentPath, `TOKEN=${token}\nPORT=${config.containerPort ?? config.port}\n`, { mode: 0o600 });
+			await execFileAsync("docker", ["cp", assignmentPath, `${config.name}:/run/brickverse/assignment.pending`]);
+			await execFileAsync("docker", ["exec", "-u", "0", config.name, "chown", "10001:10001", "/run/brickverse/assignment.pending"]);
+			await execFileAsync("docker", ["exec", "-u", "0", config.name, "mv", "/run/brickverse/assignment.pending", "/run/brickverse/assignment.env"]);
+		} finally {
+			await unlink(assignmentPath).catch(() => undefined);
+		}
+		const { stdout } = await execFileAsync("docker", ["inspect", "--format={{.Id}}", config.name]);
+		const server: GameServer = {
+			id: stdout.trim(), name: config.name, status: "running", port: config.port,
+			image: config.image, createdAt: new Date(), startedAt: new Date(),
+		};
+		this.servers.set(config.name, server);
+		logger.info({ serverId: config.name, runtime: runtime.name, port: config.port }, "Warm runtime assigned");
+		const targetSize = Math.max(0, Number.parseInt(process.env.WARM_POOL_SIZE || "0", 10));
+		void this.maintainWarmPool(config.image, targetSize)
+			.catch((error) => logger.error({ error }, "Failed to replenish warm runtime pool"));
+		return server;
 	}
 
 	/**
@@ -170,6 +217,8 @@ export class DockerService {
 				throw new Error("Invalid server name");
 			if (!Number.isInteger(config.port) || config.port < 1 || config.port > 65535)
 				throw new Error("Invalid host port");
+			if (config.port < PORT_RANGE.min || config.port > PORT_RANGE.max)
+				throw new Error(`Host port must be within ${PORT_RANGE.min}-${PORT_RANGE.max}`);
 			if (this.activeCreatePorts.has(config.port))
 				throw new Error(`Host port ${config.port} is already being assigned`);
 			this.activeCreatePorts.add(config.port);
@@ -182,13 +231,12 @@ export class DockerService {
 				{ serverId, image: config.image, port: config.port },
 				"Creating game server",
 			);
-
-			// Pull from ACR if registry provided
-			let imageName = config.image;
-			if (config.registry) {
-				await this.pullImageFromACR(config.image, config.registry);
-				imageName = `${config.registry.registryUrl}/${config.image}`;
+			const warmServer = await this.claimWarmRuntime(config);
+			if (warmServer) {
+				return { success: true, data: warmServer, timestamp: new Date() };
 			}
+
+			const imageName = config.image;
 
 			const dockerArgs = [
 				"run", "-d", "--name", serverId, "--restart", "unless-stopped",

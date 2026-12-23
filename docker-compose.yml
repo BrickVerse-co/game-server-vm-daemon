@@ -12,12 +12,23 @@ services:
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - ./logs:/app/logs
+      - ./data:/app/data
     environment:
       - NODE_ENV=production
       - LOG_LEVEL=info
       - DAEMON_PORT=8080
       - NODE_SECRET=${NODE_SECRET:?NODE_SECRET is required}
+      - NODE_ID=${NODE_ID:?NODE_ID is required}
+      - CONTROL_PLANE_URL=${CONTROL_PLANE_URL:?CONTROL_PLANE_URL is required}
       - WORLD_SERVER_IMAGE=${WORLD_SERVER_IMAGE:-}
+      - GAME_PORT_START=${GAME_PORT_START:-30000}
+      - GAME_PORT_END=${GAME_PORT_END:-31999}
+      - WARM_POOL_SIZE=${WARM_POOL_SIZE:-2}
+      - NODE_MAX_SERVERS=${NODE_MAX_SERVERS:-5}
+      - WARM_RUNTIME_MEMORY=${WARM_RUNTIME_MEMORY:-2g}
+      - WARM_RUNTIME_CPUS=${WARM_RUNTIME_CPUS:-2}
+      - WORLD_SERVER_INTERNAL_PORT=${WORLD_SERVER_INTERNAL_PORT:-24221}
+      - AUTH_STATE_PATH=/app/data/node-auth.json
     networks:
       - game-servers-net
     healthcheck:

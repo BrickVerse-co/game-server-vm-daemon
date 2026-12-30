@@ -71,7 +71,8 @@ WARM_POOL_SIZE=${WARM_POOL_SIZE:-2}
 [[ $WARM_POOL_SIZE =~ ^[0-9]{1,3}$ ]] || fail 'Invalid warm pool size'
 WARM_POOL_SIZE=$((10#$WARM_POOL_SIZE))
 if (( WARM_POOL_SIZE > NODE_MAX_SERVERS )); then WARM_POOL_SIZE=$NODE_MAX_SERVERS; fi
-SSH_PORT=${SSH_PORT:-${SSH_CONNECTION##* }}
+SSH_SESSION=${SSH_CONNECTION:-}
+SSH_PORT=${SSH_PORT:-${SSH_SESSION##* }}
 SSH_PORT=${SSH_PORT:-22}
 [[ $SSH_PORT =~ ^[0-9]{1,5}$ ]] && (( 10#$SSH_PORT >= 1 && 10#$SSH_PORT <= 65535 && 10#$SSH_PORT != 18443 )) || fail 'Invalid SSH port'
 echo "Node $NODE_ID · UDP $PORT_START-$PORT_END · maximum $NODE_MAX_SERVERS servers"

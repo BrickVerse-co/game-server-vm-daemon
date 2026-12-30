@@ -7,8 +7,6 @@ services:
       dockerfile: Dockerfile
     container_name: game-server-daemon
     restart: unless-stopped
-    ports:
-      - "127.0.0.1:18443:18443"
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - ./logs:/app/logs
@@ -32,7 +30,7 @@ services:
     networks:
       - game-servers-net
     healthcheck:
-      test: ["CMD", "curl", "-kf", "https://localhost:18443/api/health"]
+      test: ["CMD-SHELL", "if [ -f /app/data/node.crt ]; then curl -kf https://127.0.0.1:18443/api/health; else curl -f http://127.0.0.1:18443/api/health; fi"]
       interval: 30s
       timeout: 10s
       retries: 3

@@ -11,44 +11,45 @@ exec 3</dev/tty
 ask() { local value; read -r -p "$1" value <&3; printf '%s' "$value"; }
 fail() { echo "ERROR: $*" >&2; exit 1; }
 NAME=game-server-vm-daemon
-BASE=$(ask 'Public image repository [ghcr.io/brickverse-co]: '); BASE=${BASE:-ghcr.io/brickverse-co}
-BASE=${BASE#https://}; BASE=${BASE%/}
-[[ $BASE =~ ^[a-zA-Z0-9.-]+(:[0-9]+)?/[a-z0-9][a-z0-9._/-]*$ ]] || fail 'Use a public registry/repository path.'
-DAEMON_TAG=$(ask 'Daemon tag [latest]: '); DAEMON_TAG=${DAEMON_TAG:-latest}
-WORLD_TAG=$(ask 'World server tag [latest]: '); WORLD_TAG=${WORLD_TAG:-latest}
-for tag in "$DAEMON_TAG" "$WORLD_TAG"; do [[ $tag =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}$ ]] || fail 'Invalid image tag'; done
-DAEMON_IMAGE="$BASE/$NAME:$DAEMON_TAG"
-WORLD_IMAGE="$BASE/world-server:$WORLD_TAG"
-API_CIDRS=$(ask 'BrickVerse API egress IPv4/CIDRs, comma-separated (required): ')
-CONTROL_PLANE_URL=$(ask 'BrickVerse API URL [https://api.brickverse.gg]: '); CONTROL_PLANE_URL=${CONTROL_PLANE_URL:-https://api.brickverse.gg}; CONTROL_PLANE_URL=${CONTROL_PLANE_URL%/}
-NODE_ID=$(ask 'Node ID created in the Admin Panel (required): ')
-NODE_IP=$(ask 'Registered public IPv4: ')
+DAEMON_IMAGE=${DAEMON_IMAGE:-ghcr.io/brickverse-co/game-server-vm-daemon:latest}
+CONTROL_PLANE_URL=${CONTROL_PLANE_URL:-https://api.brickverse.gg}
+CONTROL_PLANE_URL=${CONTROL_PLANE_URL%/}
+NODE_ID=${NODE_ID:-$(ask 'Node ID from the Admin Panel: ')}
 [[ $CONTROL_PLANE_URL =~ ^https://[a-zA-Z0-9.-]+(:[0-9]+)?$ ]] || fail 'HTTPS API origin required'
 [[ $NODE_ID =~ ^[a-z0-9][a-z0-9-]{1,62}$ ]] || fail 'Invalid node ID'
-SSH_PORT=$(ask 'SSH port [22]: '); SSH_PORT=${SSH_PORT:-22}
-PORT_START=$(ask 'Game UDP port start [30000]: '); PORT_START=${PORT_START:-30000}
-PORT_END=$(ask 'Game UDP port end [31999]: '); PORT_END=${PORT_END:-31999}
-WARM_POOL_SIZE=$(ask 'Pre-warmed runtime count [2]: '); WARM_POOL_SIZE=${WARM_POOL_SIZE:-2}
-NODE_MAX_SERVERS=$(ask 'Maximum server processes (match Admin Panel) [5]: '); NODE_MAX_SERVERS=${NODE_MAX_SERVERS:-5}
-read -r -s -p 'Node secret from the Admin Panel (required): ' NODE_SECRET <&3; echo
-[[ ${#NODE_SECRET} -ge 32 && $NODE_SECRET != *$'\r'* ]] || fail 'Invalid node secret'
+read -r -s -p 'Node secret from the Admin Panel: ' NODE_SECRET <&3; echo
+[[ $NODE_SECRET =~ ^[a-f0-9]{64}$ ]] || fail 'Invalid node secret'
 apt-get update
-packages=(ca-certificates openssl nftables python3 iproute2 curl)
+packages=(ca-certificates nftables python3 iproute2 curl)
 command -v docker >/dev/null || packages+=(docker.io)
 DEBIAN_FRONTEND=noninteractive apt-get install -y "${packages[@]}"
-python3 - "$API_CIDRS" "$SSH_PORT" "$PORT_START" "$PORT_END" "$WARM_POOL_SIZE" "$NODE_MAX_SERVERS" "$NODE_IP" <<'VALIDATE'
-import ipaddress, sys
-ipaddress.IPv4Address(sys.argv.pop())
-cidrs = [value.strip() for value in sys.argv[1].split(',') if value.strip()]
-assert cidrs, 'At least one API egress address is required'
-for value in cidrs:
-    assert ipaddress.IPv4Network(value, strict=True).prefixlen > 0, 'Refusing unrestricted API access'
-ssh, lo, hi, warm, maximum = map(int, sys.argv[2:])
-assert 1 <= ssh <= 65535 and ssh != 18443 and 1024 <= lo <= hi <= 65535, 'Invalid ports'
-assert 0 <= warm <= 100, 'Invalid warm pool size'
-assert 1 <= maximum <= 100 and warm <= maximum, 'Invalid maximum server count'
-VALIDATE
-API_CIDRS_NFT=$(printf '%s' "$API_CIDRS" | sed 's/,/, /g')
+# Pass the secret through stdin so it never appears in the curl argument list.
+config=$(printf 'Authorization: Bearer %s\n' "$NODE_SECRET" | curl --silent --show-error --fail \
+  --max-time 15 --proto '=https' --header @- --header 'Content-Type: application/json' \
+  --data '{}' "$CONTROL_PLANE_URL/api/v3/world-nodes/$NODE_ID/config") \
+  || fail 'Registration failed. Check the node ID, secret and registered public IPv4.'
+settings=$(python3 -c '
+import json, re, sys
+config = json.load(sys.stdin)
+lo, hi, maximum, internal = (config[key] for key in ("portStart", "portEnd", "maxServers", "internalPort"))
+image = config["worldImage"]
+if not all(type(n) is int for n in (lo, hi, maximum, internal)) or not (
+    1024 <= lo <= hi <= 65535 and 1 <= maximum <= 100 and 1 <= internal <= 65535
+):
+    sys.exit("Invalid node settings")
+if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._:/-]*", image):
+    sys.exit("Invalid world image")
+print(lo, hi, maximum, internal, image)
+' <<< "$config") || fail 'Invalid node configuration'
+read -r PORT_START PORT_END NODE_MAX_SERVERS INTERNAL_PORT WORLD_IMAGE <<< "$settings"
+WARM_POOL_SIZE=${WARM_POOL_SIZE:-2}
+[[ $WARM_POOL_SIZE =~ ^[0-9]{1,3}$ ]] || fail 'Invalid warm pool size'
+WARM_POOL_SIZE=$((10#$WARM_POOL_SIZE))
+if (( WARM_POOL_SIZE > NODE_MAX_SERVERS )); then WARM_POOL_SIZE=$NODE_MAX_SERVERS; fi
+SSH_PORT=${SSH_PORT:-${SSH_CONNECTION##* }}
+SSH_PORT=${SSH_PORT:-22}
+[[ $SSH_PORT =~ ^[0-9]{1,5}$ ]] && (( 10#$SSH_PORT >= 1 && 10#$SSH_PORT <= 65535 && 10#$SSH_PORT != 18443 )) || fail 'Invalid SSH port'
+echo "Node $NODE_ID · UDP $PORT_START-$PORT_END · maximum $NODE_MAX_SERVERS servers"
 # Normalize numeric values before interpolating into nftables.
 SSH_PORT=$((10#$SSH_PORT)); PORT_START=$((10#$PORT_START)); PORT_END=$((10#$PORT_END))
 systemctl enable --now docker
@@ -67,7 +68,7 @@ docker --config "$AUTH_DIR" pull "$DAEMON_IMAGE"
 docker --config "$AUTH_DIR" pull "$WORLD_IMAGE"
 # Detect public-facing interface; allow override for unusual networking.
 DEFAULT_IF=$(ip -4 route show default | awk 'NR==1 {for(i=1;i<=NF;i++) if($i=="dev") print $(i+1)}')
-WAN_IF=$(ask "Public network interface [$DEFAULT_IF]: "); WAN_IF=${WAN_IF:-$DEFAULT_IF}
+WAN_IF=${WAN_IF:-$DEFAULT_IF}
 [[ $WAN_IF =~ ^[a-zA-Z0-9_.:-]+$ ]] && ip link show "$WAN_IF" >/dev/null || fail 'Invalid network interface'
 if [[ -n ${SSH_CONNECTION:-} ]]; then
   read -r _ _ _ CURRENT_SSH_PORT <<< "$SSH_CONNECTION"
@@ -86,7 +87,6 @@ cat > /etc/brickverse/firewall.nft <<RULES
      udp sport 67 udp dport 68 accept
      udp sport 547 udp dport 546 accept
      tcp dport $SSH_PORT accept
-     ip saddr { $API_CIDRS_NFT } tcp dport 18443 accept
      udp dport $PORT_START-$PORT_END accept
    }
    chain forward {
@@ -133,14 +133,10 @@ systemctl stop brickverse-firewall-rollback.timer
 install -d -m 0700 /etc/brickverse
 ENV_FILE=/etc/brickverse/node.env
 [[ ! -e $ENV_FILE ]] || fail 'Existing node.env found; preserve or remove it manually before reinstalling.'
-printf 'DAEMON_PORT=18443\nNODE_ID=%s\nNODE_SECRET=%s\nCONTROL_PLANE_URL=%s\nWORLD_SERVER_IMAGE=%s\nGAME_PORT_START=%s\nGAME_PORT_END=%s\nWARM_POOL_SIZE=%s\nNODE_MAX_SERVERS=%s\nWORLD_SERVER_INTERNAL_PORT=24221\nAUTH_STATE_PATH=/app/data/node-auth.json\n' \
-  "$NODE_ID" "$NODE_SECRET" "$CONTROL_PLANE_URL" "$WORLD_IMAGE" "$PORT_START" "$PORT_END" "$WARM_POOL_SIZE" "$NODE_MAX_SERVERS" > "$ENV_FILE"
+printf 'DAEMON_PORT=18443\nNODE_ID=%s\nNODE_SECRET=%s\nCONTROL_PLANE_URL=%s\nWORLD_SERVER_IMAGE=%s\nGAME_PORT_START=%s\nGAME_PORT_END=%s\nWARM_POOL_SIZE=%s\nNODE_MAX_SERVERS=%s\nWORLD_SERVER_INTERNAL_PORT=%s\nAUTH_STATE_PATH=/app/data/node-auth.json\n' \
+  "$NODE_ID" "$NODE_SECRET" "$CONTROL_PLANE_URL" "$WORLD_IMAGE" "$PORT_START" "$PORT_END" "$WARM_POOL_SIZE" "$NODE_MAX_SERVERS" "$INTERNAL_PORT" > "$ENV_FILE"
 chmod 0600 "$ENV_FILE"
 install -d -m 0700 -o 10001 -g 10001 /var/lib/brickverse-daemon
-openssl req -x509 -newkey rsa:3072 -nodes -days 3650 -subj "/CN=$NODE_ID" \
-  -addext "subjectAltName=IP:$NODE_IP" -addext 'basicConstraints=critical,CA:FALSE' \
-  -keyout /var/lib/brickverse-daemon/node.key -out /var/lib/brickverse-daemon/node.crt
-chown 10001:10001 /var/lib/brickverse-daemon/node.{key,crt}
 cat > /usr/local/sbin/brickverse-run-daemon <<RUNDAEMON
 #!/bin/bash
 set -euo pipefail
@@ -174,8 +170,7 @@ if [[ \$running_daemon != \$latest_daemon ]]; then
   healthy=false
   if /usr/local/sbin/brickverse-run-daemon >/dev/null; then
   for attempt in {1..30}; do
-    if curl --fail --silent --max-time 3 --cacert /var/lib/brickverse-daemon/node.crt \
-      --connect-to "$NODE_IP:18443:127.0.0.1:18443" https://$NODE_IP:18443/api/health >/dev/null; then
+    if curl --fail --silent --max-time 3 http://127.0.0.1:18443/api/health >/dev/null; then
       healthy=true
       break
     fi
@@ -222,9 +217,8 @@ if ! /usr/local/sbin/brickverse-run-daemon; then
 fi
 sleep 3
 [[ $(docker inspect -f '{{.State.Running}}' "$NAME") == true ]] || fail 'Daemon is not running; inspect docker logs.'
-printf '\nBrickVerse daemon installed.\nDaemon: %s\nWorld: %s\nNode secret: %s (root-only file; register securely in API)\n' "$DAEMON_IMAGE" "$WORLD_IMAGE" "$ENV_FILE"
-echo "Firewall: SSH TCP $SSH_PORT; daemon TCP 18443 from $API_CIDRS; games UDP $PORT_START-$PORT_END."
-echo 'Configure the API/daemon allocator to use this exact UDP range before enabling matchmaking.'
-echo 'Verify daemon health from the API and game UDP connectivity externally.' 
+printf '\nBrickVerse daemon installed.\nDaemon: %s\nWorld: %s\nConfiguration: %s (root-only file)\n' "$DAEMON_IMAGE" "$WORLD_IMAGE" "$ENV_FILE"
+echo "Firewall: SSH TCP $SSH_PORT; outbound HTTPS control; games UDP $PORT_START-$PORT_END."
+echo 'Check the node status in the Admin Panel.'
 echo 'Images pulled anonymously from the public registry.'
 echo "Logs: docker logs -f $NAME"

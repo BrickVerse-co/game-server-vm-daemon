@@ -8,7 +8,7 @@ import {
 import { GameServer, ServerManagerResponse, HealthStatus } from "./types";
 import { dockerService } from "./services/DockerService";
 import { AuthService } from "./services/AuthService";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 
 const secret = process.env.NODE_SECRET?.trim();
 if (!secret) throw new Error("NODE_SECRET is required");
@@ -17,7 +17,8 @@ const port = parseInt(process.env.DAEMON_PORT || "18443", 10);
 const worldServerImage = process.env.WORLD_SERVER_IMAGE?.trim();
 const nodeId = process.env.NODE_ID?.trim();
 const controlPlaneUrl = process.env.CONTROL_PLANE_URL?.replace(/\/$/, "");
-const tls = nodeId ? {
+// Existing installations still use their local TLS health probe.
+const tls = nodeId && existsSync("/app/data/node.crt") ? {
 	cert: readFileSync("/app/data/node.crt", "utf8"),
 	key: readFileSync("/app/data/node.key", "utf8"),
 } : undefined;
@@ -287,32 +288,84 @@ const app = new Elysia({ adapter: node(), prefix: "/api" })
 	});
 
 // Start the server
-app.listen({ port, tls } as Parameters<typeof app.listen>[0], () => {
+app.listen({ port, hostname: "127.0.0.1", tls } as Parameters<typeof app.listen>[0], () => {
 	logger.info({ port }, "Game Server Daemon started");
 });
 
 let heartbeatTimer: ReturnType<typeof setTimeout> | undefined;
+let heartbeatLatencyMs: number | undefined;
+const endpoint = `${controlPlaneUrl}/api/v3/world-nodes/${encodeURIComponent(nodeId ?? "")}`;
+
+async function postToApi(path: string, payload?: unknown) {
+	const response = await fetch(endpoint + path, {
+		method: "POST",
+		headers: {
+			Authorization: `Bearer ${authService.currentSecret}`,
+			"Content-Type": "application/json",
+		},
+		body: JSON.stringify(payload ?? {}),
+		redirect: "error",
+		signal: AbortSignal.timeout(path === "/commands" ? 22000 : 10000),
+	});
+	if (!response.ok) throw new Error(`Control plane returned ${response.status}`);
+	return response.json();
+}
+
+type Command = { id: string; path: string; method: string; body?: string; expiresAt: number };
+
+async function executeCommand(command: Command) {
+	const { path, method, body, expiresAt } = command;
+	if (Date.now() >= expiresAt) return { success: false, error: "Command expired" };
+	const allowed = method === "GET"
+		? /^\/(?:ready|ports\/(?:free|used)|servers(?:\/[a-zA-Z0-9_.-]+\/logs\?tail=\d+)?)$/
+		: /^\/servers(?:\/[a-zA-Z0-9_.-]+\/(?:start|stop|kill))?$/;
+	if (!["GET", "POST"].includes(method) || !allowed.test(path))
+		return { success: false, error: "Invalid command" };
+	if (method === "POST" && path === "/servers") {
+		const config = JSON.parse(body ?? "{}");
+		if (!worldServerImage || config.image !== worldServerImage || config.volumes || config.protocol !== "udp")
+			return { success: false, error: "Invalid world server configuration" };
+	}
+	const response = await app.handle(new Request("http://localhost/api" + path, {
+		method, body,
+		headers: { Authorization: `Bearer ${authService.currentSecret}`, "Content-Type": "application/json" },
+	}));
+	if (!response.ok) return { success: false, error: "Daemon rejected command" };
+	const result = await response.json() as ServerManagerResponse & { status?: string };
+	return { success: result.success, status: result.status, data: result.data, error: result.error };
+}
+
+async function receiveCommands() {
+	let retryMs = 500;
+	while (true) {
+		try {
+			const { command } = await postToApi("/commands") as { command: Command | null };
+			retryMs = 500;
+			if (!command) continue;
+			const result = await executeCommand(command).catch(() => ({ success: false, error: "Command failed" }));
+			const path = `/commands/${encodeURIComponent(command.id)}/result`;
+			// Retry delivery only. A lost response must never repeat a Docker operation.
+			await postToApi(path, result).catch(() => postToApi(path, result));
+		} catch (error) {
+			logger.warn({ error: String(error) }, "Node command connection failed");
+			await new Promise(resolve => setTimeout(resolve, retryMs + Math.random() * 500));
+			retryMs = Math.min(retryMs * 2, 15000);
+		}
+	}
+}
+
 async function sendHeartbeat(): Promise<void> {
 	if (!nodeId || !controlPlaneUrl) return;
 	try {
 		const health = await getHealthStatus(true);
-		const response = await fetch(`${controlPlaneUrl}/api/v3/world-nodes/${encodeURIComponent(nodeId)}/heartbeat`, {
-			method: "POST",
-			headers: {
-				Authorization: `Bearer ${authService.currentSecret}`,
-				"Content-Type": "application/json",
-			},
-			body: JSON.stringify({
-				certificate: tls?.cert,
-				status: health.status,
-				uptime: health.uptime,
-				containersManaged: health.containersManaged,
-			}),
-			redirect: "error",
-			signal: AbortSignal.timeout(10_000),
-		});
-		if (!response.ok) throw new Error(`control plane returned ${response.status}`);
-		const result = await response.json() as { nextSecret?: string; graceSeconds?: number };
+		const started = performance.now();
+		const result = await postToApi("/heartbeat", {
+			latencyMs: heartbeatLatencyMs,
+			status: health.status,
+			uptime: health.uptime,
+			containersManaged: health.containersManaged,
+		}) as { nextSecret?: string; graceSeconds?: number };
+		heartbeatLatencyMs = Math.min(10000, Math.round(performance.now() - started));
 		if (result.nextSecret) authService.rotate(result.nextSecret, result.graceSeconds ?? 3600);
 	} catch (error) {
 		logger.warn({ error: error instanceof Error ? error.message : String(error) }, "Node heartbeat failed");
@@ -321,7 +374,10 @@ async function sendHeartbeat(): Promise<void> {
 		heartbeatTimer.unref?.();
 	}
 }
-if (nodeId && controlPlaneUrl) void sendHeartbeat();
+if (nodeId && controlPlaneUrl) {
+	void sendHeartbeat();
+	void receiveCommands();
+}
 else logger.warn("NODE_ID or CONTROL_PLANE_URL is unset; outbound heartbeats are disabled");
 
 let warmPoolTimer: ReturnType<typeof setInterval> | undefined;

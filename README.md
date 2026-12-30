@@ -15,7 +15,16 @@ curl -fsSL https://brickverse.cloud/install-node.sh -o install-node.sh
 sudo bash install-node.sh
 ```
 
-Enter the node ID and secret from the Admin Panel. The installer verifies the
+To install first, run `sudo bash install-node.sh --force`. Enter a node ID
+and press Enter at the secret prompt to generate a key. The installer prints
+the registration template and a command to read the key privately. Submit
+the completed body as a super admin in Swagger using
+`POST /api/v3/admin/world-servers/nodes`. Use the node's real public IPv4.
+The daemon retries automatically. The default UDP range is 30000–31999
+with five server slots. Set `GAME_PORT_START`, `GAME_PORT_END` and
+`NODE_MAX_SERVERS` via sudo to override these values.
+
+For a registered node, enter the node ID and secret from the Admin Panel. The installer verifies the
 registered public IPv4 and downloads the UDP range, server limit, and engine
 image over HTTPS. Confirm SSH access when prompted. For a custom SSH port
 use `sudo SSH_PORT=2222 bash install-node.sh`.

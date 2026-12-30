@@ -2,6 +2,16 @@
 # BrickVerse compute node installer (Debian / Ubuntu, systemd).
 set -Eeuo pipefail
 umask 077
+case "${1:-}" in
+  --force) force=true ;;
+  "") force=false ;;
+  -h|--help)
+    echo 'Usage: sudo bash install-node.sh [--force]'
+    echo 'Use --force to install before registering the node in Swagger.'
+    exit 0 ;;
+  *) echo 'Usage: sudo bash install-node.sh [--force]' >&2; exit 2 ;;
+esac
+[[ $# -le 1 ]] || exit 2
 [[ $EUID -eq 0 ]] || { echo 'Run with sudo bash install-node.sh'; exit 1; }
 [[ -r /etc/os-release ]] || exit 1
 . /etc/os-release
@@ -14,20 +24,35 @@ NAME=game-server-vm-daemon
 DAEMON_IMAGE=${DAEMON_IMAGE:-ghcr.io/brickverse-co/game-server-vm-daemon:latest}
 CONTROL_PLANE_URL=${CONTROL_PLANE_URL:-https://api.brickverse.gg}
 CONTROL_PLANE_URL=${CONTROL_PLANE_URL%/}
-NODE_ID=${NODE_ID:-$(ask 'Node ID from the Admin Panel: ')}
+NODE_ID=${NODE_ID:-$(ask 'Node ID: ')}
 [[ $CONTROL_PLANE_URL =~ ^https://[a-zA-Z0-9.-]+(:[0-9]+)?$ ]] || fail 'HTTPS API origin required'
 [[ $NODE_ID =~ ^[a-z0-9][a-z0-9-]{1,62}$ ]] || fail 'Invalid node ID'
-read -r -s -p 'Node secret from the Admin Panel: ' NODE_SECRET <&3; echo
-[[ $NODE_SECRET =~ ^[a-f0-9]{64}$ ]] || fail 'Invalid node secret'
+if [[ $force == true ]]; then
+  read -r -s -p 'Node secret (press Enter to generate one for Swagger): ' NODE_SECRET <&3; echo
+else
+  read -r -s -p 'Node secret from the Admin Panel: ' NODE_SECRET <&3; echo
+fi
+[[ -z $NODE_SECRET && $force == true || $NODE_SECRET =~ ^[a-f0-9]{64}$ ]] || fail 'Invalid node secret'
 apt-get update
 packages=(ca-certificates nftables python3 iproute2 curl)
 command -v docker >/dev/null || packages+=(docker.io)
 DEBIAN_FRONTEND=noninteractive apt-get install -y "${packages[@]}"
-# Pass the secret through stdin so it never appears in the curl argument list.
-config=$(printf 'Authorization: Bearer %s\n' "$NODE_SECRET" | curl --silent --show-error --fail \
-  --max-time 15 --proto '=https' --header @- --header 'Content-Type: application/json' \
-  --data '{}' "$CONTROL_PLANE_URL/api/v3/world-nodes/$NODE_ID/config") \
-  || fail 'Registration failed. Check the node ID, secret and registered public IPv4.'
+if [[ $force == true ]]; then
+  if [[ -z $NODE_SECRET ]]; then NODE_SECRET=$(python3 -c 'import secrets; print(secrets.token_hex(32))'); fi
+  config=$(python3 -c '
+import json, sys
+lo, hi, maximum, internal, image = sys.argv[1:]
+print(json.dumps(dict(portStart=int(lo), portEnd=int(hi), maxServers=int(maximum),
+                      internalPort=int(internal), worldImage=image)))
+' "${GAME_PORT_START:-30000}" "${GAME_PORT_END:-31999}" "${NODE_MAX_SERVERS:-5}" \
+    "${WORLD_SERVER_INTERNAL_PORT:-24221}" "${WORLD_SERVER_IMAGE:-ghcr.io/brickverse-co/world-server:latest}")
+else
+  # Pass the secret through stdin so it never appears in the curl argument list.
+  config=$(printf 'Authorization: Bearer %s\n' "$NODE_SECRET" | curl --silent --show-error --fail \
+    --max-time 15 --proto '=https' --header @- --header 'Content-Type: application/json' \
+    --data '{}' "$CONTROL_PLANE_URL/api/v3/world-nodes/$NODE_ID/config") \
+    || fail 'Registration failed. Check the node ID, secret and registered public IPv4.'
+fi
 settings=$(python3 -c '
 import json, re, sys
 config = json.load(sys.stdin)
@@ -219,6 +244,14 @@ sleep 3
 [[ $(docker inspect -f '{{.State.Running}}' "$NAME") == true ]] || fail 'Daemon is not running; inspect docker logs.'
 printf '\nBrickVerse daemon installed.\nDaemon: %s\nWorld: %s\nConfiguration: %s (root-only file)\n' "$DAEMON_IMAGE" "$WORLD_IMAGE" "$ENV_FILE"
 echo "Firewall: SSH TCP $SSH_PORT; outbound HTTPS control; games UDP $PORT_START-$PORT_END."
+if [[ $force == true ]]; then
+  echo "Register this node in $CONTROL_PLANE_URL/swagger using POST /api/v3/admin/world-servers/nodes."
+  echo "Use the actual public IPv4, region and provider. Match these settings:"
+  printf '{"id":"%s","ipAddress":"<public IPv4>","region":"us-west-1","provider":"other","maxServers":%s,"portStart":%s,"portEnd":%s,"secret":"<node secret>"}\n' \
+    "$NODE_ID" "$NODE_MAX_SERVERS" "$PORT_START" "$PORT_END"
+  echo "Read the secret privately with sudo sed -n 's/^NODE_SECRET=//p' $ENV_FILE"
+  echo 'The daemon retries automatically after registration.'
+fi
 echo 'Check the node status in the Admin Panel.'
 echo 'Images pulled anonymously from the public registry.'
 echo "Logs: docker logs -f $NAME"

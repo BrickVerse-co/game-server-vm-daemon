@@ -162,6 +162,8 @@ ENV_FILE=/etc/brickverse/node.env
 printf 'DAEMON_PORT=18443\nNODE_ID=%s\nNODE_SECRET=%s\nCONTROL_PLANE_URL=%s\nWORLD_SERVER_IMAGE=%s\nGAME_PORT_START=%s\nGAME_PORT_END=%s\nWARM_POOL_SIZE=%s\nNODE_MAX_SERVERS=%s\nWORLD_SERVER_INTERNAL_PORT=%s\nAUTH_STATE_PATH=/app/data/node-auth.json\n' \
   "$NODE_ID" "$NODE_SECRET" "$CONTROL_PLANE_URL" "$WORLD_IMAGE" "$PORT_START" "$PORT_END" "$WARM_POOL_SIZE" "$NODE_MAX_SERVERS" "$INTERNAL_PORT" > "$ENV_FILE"
 chmod 0600 "$ENV_FILE"
+# Node authentication is bound to the registered public IPv4.
+printf '%s\n' 'NODE_OPTIONS=--dns-result-order=ipv4first --no-network-family-autoselection' >> "$ENV_FILE"
 install -d -m 0700 -o 10001 -g 10001 /var/lib/brickverse-daemon
 cat > /usr/local/sbin/brickverse-run-daemon <<RUNDAEMON
 #!/bin/bash

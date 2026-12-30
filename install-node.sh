@@ -22,6 +22,8 @@ WORLD_IMAGE="$BASE/world-server:$WORLD_TAG"
 API_CIDRS=$(ask 'BrickVerse API egress IPv4/CIDRs, comma-separated (required): ')
 CONTROL_PLANE_URL=$(ask 'BrickVerse API URL [https://api.brickverse.gg]: '); CONTROL_PLANE_URL=${CONTROL_PLANE_URL:-https://api.brickverse.gg}; CONTROL_PLANE_URL=${CONTROL_PLANE_URL%/}
 NODE_ID=$(ask 'Node ID created in the Admin Panel (required): ')
+NODE_IP=$(ask 'Registered public IPv4: ')
+[[ $CONTROL_PLANE_URL =~ ^https://[a-zA-Z0-9.-]+(:[0-9]+)?$ ]] || fail 'HTTPS API origin required'
 [[ $NODE_ID =~ ^[a-z0-9][a-z0-9-]{1,62}$ ]] || fail 'Invalid node ID'
 SSH_PORT=$(ask 'SSH port [22]: '); SSH_PORT=${SSH_PORT:-22}
 PORT_START=$(ask 'Game UDP port start [30000]: '); PORT_START=${PORT_START:-30000}
@@ -31,17 +33,18 @@ NODE_MAX_SERVERS=$(ask 'Maximum server processes (match Admin Panel) [5]: '); NO
 read -r -s -p 'Node secret from the Admin Panel (required): ' NODE_SECRET <&3; echo
 [[ ${#NODE_SECRET} -ge 32 && $NODE_SECRET != *$'\r'* ]] || fail 'Invalid node secret'
 apt-get update
-packages=(ca-certificates openssl nftables python3 iproute2)
+packages=(ca-certificates openssl nftables python3 iproute2 curl)
 command -v docker >/dev/null || packages+=(docker.io)
 DEBIAN_FRONTEND=noninteractive apt-get install -y "${packages[@]}"
-python3 - "$API_CIDRS" "$SSH_PORT" "$PORT_START" "$PORT_END" "$WARM_POOL_SIZE" "$NODE_MAX_SERVERS" <<'VALIDATE'
+python3 - "$API_CIDRS" "$SSH_PORT" "$PORT_START" "$PORT_END" "$WARM_POOL_SIZE" "$NODE_MAX_SERVERS" "$NODE_IP" <<'VALIDATE'
 import ipaddress, sys
+ipaddress.IPv4Address(sys.argv.pop())
 cidrs = [value.strip() for value in sys.argv[1].split(',') if value.strip()]
 assert cidrs, 'At least one API egress address is required'
 for value in cidrs:
-    ipaddress.IPv4Network(value, strict=False)
+    assert ipaddress.IPv4Network(value, strict=True).prefixlen > 0, 'Refusing unrestricted API access'
 ssh, lo, hi, warm, maximum = map(int, sys.argv[2:])
-assert 1 <= ssh <= 65535 and ssh != 8080 and 1024 <= lo <= hi <= 65535, 'Invalid ports'
+assert 1 <= ssh <= 65535 and ssh != 18443 and 1024 <= lo <= hi <= 65535, 'Invalid ports'
 assert 0 <= warm <= 100, 'Invalid warm pool size'
 assert 1 <= maximum <= 100 and warm <= maximum, 'Invalid maximum server count'
 VALIDATE
@@ -50,6 +53,7 @@ API_CIDRS_NFT=$(printf '%s' "$API_CIDRS" | sed 's/,/, /g')
 SSH_PORT=$((10#$SSH_PORT)); PORT_START=$((10#$PORT_START)); PORT_END=$((10#$PORT_END))
 systemctl enable --now docker
 docker info >/dev/null
+[[ -z $(ss -H -ltn 'sport = :18443') ]] || fail 'TCP 18443 is already in use.'
 if docker container inspect "$NAME" >/dev/null 2>&1; then
   fail 'Daemon already exists. Drain and remove it before reinstalling.'
 fi
@@ -82,7 +86,7 @@ cat > /etc/brickverse/firewall.nft <<RULES
      udp sport 67 udp dport 68 accept
      udp sport 547 udp dport 546 accept
      tcp dport $SSH_PORT accept
-     ip saddr { $API_CIDRS_NFT } tcp dport 8080 accept
+     ip saddr { $API_CIDRS_NFT } tcp dport 18443 accept
      udp dport $PORT_START-$PORT_END accept
    }
    chain forward {
@@ -129,10 +133,14 @@ systemctl stop brickverse-firewall-rollback.timer
 install -d -m 0700 /etc/brickverse
 ENV_FILE=/etc/brickverse/node.env
 [[ ! -e $ENV_FILE ]] || fail 'Existing node.env found; preserve or remove it manually before reinstalling.'
-printf 'NODE_ID=%s\nNODE_SECRET=%s\nCONTROL_PLANE_URL=%s\nWORLD_SERVER_IMAGE=%s\nGAME_PORT_START=%s\nGAME_PORT_END=%s\nWARM_POOL_SIZE=%s\nNODE_MAX_SERVERS=%s\nWORLD_SERVER_INTERNAL_PORT=24221\nAUTH_STATE_PATH=/app/data/node-auth.json\n' \
+printf 'DAEMON_PORT=18443\nNODE_ID=%s\nNODE_SECRET=%s\nCONTROL_PLANE_URL=%s\nWORLD_SERVER_IMAGE=%s\nGAME_PORT_START=%s\nGAME_PORT_END=%s\nWARM_POOL_SIZE=%s\nNODE_MAX_SERVERS=%s\nWORLD_SERVER_INTERNAL_PORT=24221\nAUTH_STATE_PATH=/app/data/node-auth.json\n' \
   "$NODE_ID" "$NODE_SECRET" "$CONTROL_PLANE_URL" "$WORLD_IMAGE" "$PORT_START" "$PORT_END" "$WARM_POOL_SIZE" "$NODE_MAX_SERVERS" > "$ENV_FILE"
 chmod 0600 "$ENV_FILE"
 install -d -m 0700 -o 10001 -g 10001 /var/lib/brickverse-daemon
+openssl req -x509 -newkey rsa:3072 -nodes -days 3650 -subj "/CN=$NODE_ID" \
+  -addext "subjectAltName=IP:$NODE_IP" -addext 'basicConstraints=critical,CA:FALSE' \
+  -keyout /var/lib/brickverse-daemon/node.key -out /var/lib/brickverse-daemon/node.crt
+chown 10001:10001 /var/lib/brickverse-daemon/node.{key,crt}
 cat > /usr/local/sbin/brickverse-run-daemon <<RUNDAEMON
 #!/bin/bash
 set -euo pipefail
@@ -163,15 +171,17 @@ docker --config "\$AUTH_DIR" pull "$DAEMON_IMAGE" >/dev/null
 running_daemon=\$(docker inspect -f '{{.Image}}' "$NAME" 2>/dev/null || true)
 latest_daemon=\$(docker image inspect -f '{{.Id}}' "$DAEMON_IMAGE")
 if [[ \$running_daemon != \$latest_daemon ]]; then
-  /usr/local/sbin/brickverse-run-daemon >/dev/null
   healthy=false
+  if /usr/local/sbin/brickverse-run-daemon >/dev/null; then
   for attempt in {1..30}; do
-    if curl --fail --silent http://127.0.0.1:8080/api/health >/dev/null; then
+    if curl --fail --silent --max-time 3 --cacert /var/lib/brickverse-daemon/node.crt \
+      --connect-to "$NODE_IP:18443:127.0.0.1:18443" https://$NODE_IP:18443/api/health >/dev/null; then
       healthy=true
       break
     fi
     sleep 1
   done
+  fi
   if [[ \$healthy != true ]]; then
     echo 'Updated daemon failed health checks; rolling back.' >&2
     if [[ -n \$running_daemon ]]; then
@@ -213,7 +223,7 @@ fi
 sleep 3
 [[ $(docker inspect -f '{{.State.Running}}' "$NAME") == true ]] || fail 'Daemon is not running; inspect docker logs.'
 printf '\nBrickVerse daemon installed.\nDaemon: %s\nWorld: %s\nNode secret: %s (root-only file; register securely in API)\n' "$DAEMON_IMAGE" "$WORLD_IMAGE" "$ENV_FILE"
-echo "Firewall: SSH TCP $SSH_PORT; daemon TCP 8080 from $API_CIDRS; games UDP $PORT_START-$PORT_END."
+echo "Firewall: SSH TCP $SSH_PORT; daemon TCP 18443 from $API_CIDRS; games UDP $PORT_START-$PORT_END."
 echo 'Configure the API/daemon allocator to use this exact UDP range before enabling matchmaking.'
 echo 'Verify daemon health from the API and game UDP connectivity externally.' 
 echo 'Images pulled anonymously from the public registry.'

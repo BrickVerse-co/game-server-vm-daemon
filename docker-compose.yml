@@ -8,7 +8,7 @@ services:
     container_name: game-server-daemon
     restart: unless-stopped
     ports:
-      - "8080:8080"
+      - "127.0.0.1:18443:18443"
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - ./logs:/app/logs
@@ -16,7 +16,7 @@ services:
     environment:
       - NODE_ENV=production
       - LOG_LEVEL=info
-      - DAEMON_PORT=8080
+      - DAEMON_PORT=18443
       - NODE_SECRET=${NODE_SECRET:?NODE_SECRET is required}
       - NODE_ID=${NODE_ID:?NODE_ID is required}
       - CONTROL_PLANE_URL=${CONTROL_PLANE_URL:?CONTROL_PLANE_URL is required}
@@ -32,7 +32,7 @@ services:
     networks:
       - game-servers-net
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8080/api/health"]
+      test: ["CMD", "curl", "-kf", "https://localhost:18443/api/health"]
       interval: 30s
       timeout: 10s
       retries: 3

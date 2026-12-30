@@ -44,11 +44,11 @@ RUN adduser -D -u 10001 gameserver && \
 USER gameserver
 
 # Expose API port
-EXPOSE 8080
+EXPOSE 18443
 
 # Health check
 HEALTHCHECK --interval=30s --timeout=10s --start-period=5s --retries=3 \
-    CMD curl -f http://localhost:8080/api/health || exit 1
+    CMD scheme=http; if [ -n "$NODE_ID" ]; then scheme=https; fi; curl -kf "$scheme://127.0.0.1:${DAEMON_PORT:-18443}/api/health" || exit 1
 
 # Start the daemon
 CMD ["node", "dist/index.js"]

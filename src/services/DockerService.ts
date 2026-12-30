@@ -107,7 +107,7 @@ export class DockerService {
 
 		// Cycle through port range to find a free port
 		for (let port = PORT_RANGE.min; port <= PORT_RANGE.max; port++) {
-			if (!usedPorts.includes(port)) {
+			if (!usedPorts.includes(port) && !this.portReservations.has(port) && !this.activeCreatePorts.has(port)) {
 				this.portReservations.set(port, Date.now() + 30_000);
 				return port;
 			}
@@ -239,7 +239,7 @@ export class DockerService {
 			const imageName = config.image;
 
 			const dockerArgs = [
-				"run", "-d", "--name", serverId, "--restart", "unless-stopped",
+				"run", "-d", "--pull=never", "--name", serverId, "--restart", "unless-stopped",
 				"--label", "brickverse.game-server=true",
 				"--label", `brickverse.host-port=${config.port}`,
 				"-p", `${config.port}:${containerPort}/${protocol}`,

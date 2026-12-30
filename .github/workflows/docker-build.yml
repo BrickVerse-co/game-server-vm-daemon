@@ -65,11 +65,11 @@ jobs:
             --group-add "$(stat -c '%g' /var/run/docker.sock)" \
             -v /var/run/docker.sock:/var/run/docker.sock \
             -e NODE_SECRET=smoke-test-secret \
-            -p 18080:8080 \
+            -p 127.0.0.1:18443:18443 \
             "$image"
           trap 'docker logs daemon-smoke; docker rm -f daemon-smoke' EXIT
           for attempt in {1..20}; do
-            if curl --fail --silent http://127.0.0.1:18080/api/health >/dev/null; then
+            if curl --fail --silent http://127.0.0.1:18443/api/health >/dev/null; then
               exit 0
             fi
             sleep 1

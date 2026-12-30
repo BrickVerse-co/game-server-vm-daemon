@@ -8,14 +8,20 @@ import {
 import { GameServer, ServerManagerResponse, HealthStatus } from "./types";
 import { dockerService } from "./services/DockerService";
 import { AuthService } from "./services/AuthService";
+import { readFileSync } from "node:fs";
 
 const secret = process.env.NODE_SECRET?.trim();
 if (!secret) throw new Error("NODE_SECRET is required");
 const authService = new AuthService(secret);
-const port = parseInt(process.env.DAEMON_PORT || "8080", 10);
+const port = parseInt(process.env.DAEMON_PORT || "18443", 10);
 const worldServerImage = process.env.WORLD_SERVER_IMAGE?.trim();
 const nodeId = process.env.NODE_ID?.trim();
 const controlPlaneUrl = process.env.CONTROL_PLANE_URL?.replace(/\/$/, "");
+const tls = nodeId ? {
+	cert: readFileSync("/app/data/node.crt", "utf8"),
+	key: readFileSync("/app/data/node.key", "utf8"),
+} : undefined;
+if (nodeId && !controlPlaneUrl?.startsWith("https://")) throw new Error("HTTPS control plane required");
 const heartbeatIntervalMs = Math.max(5_000, Number(process.env.HEARTBEAT_INTERVAL_MS ?? "15000"));
 const warmPoolSize = Math.max(0, Number.parseInt(process.env.WARM_POOL_SIZE || "0", 10));
 const startTime = Date.now();
@@ -69,15 +75,18 @@ const createServerSchema = t.Object({
 	cpus: t.Optional(t.String()),
 });
 
-const rotateSecretSchema = t.Object({
-	newSecret: t.String({ minLength: 32, maxLength: 256 }),
-	graceSeconds: t.Number({ minimum: 60, maximum: 86400 }),
-});
 
 /**
  * Initialize Elysia app with typed routes
  */
 const app = new Elysia({ adapter: node(), prefix: "/api" })
+	.onRequest(({ request, set }) => {
+		if (new URL(request.url).pathname === "/api/health") return;
+		if (!isAuthenticated(getAuthToken(request))) {
+			set.status = 401;
+			return { success: false, error: "Unauthorized" };
+		}
+	})
 	// Health check endpoint
 	.get("/health", async (): Promise<HealthStatus> => {
 		logger.info("Health check requested");
@@ -88,13 +97,6 @@ const app = new Elysia({ adapter: node(), prefix: "/api" })
 			return { success: false, error: "Unauthorized", timestamp: new Date() };
 		return await getHealthStatus(true);
 	})
-	.post("/auth/rotate", ({ body, request }): ServerManagerResponse<void> => {
-		if (!isAuthenticated(getAuthToken(request)))
-			return { success: false, error: "Unauthorized", timestamp: new Date() };
-		authService.rotate(body.newSecret, body.graceSeconds);
-		logger.info("Node authentication secret rotated");
-		return { success: true, timestamp: new Date() };
-	}, { body: rotateSecretSchema })
 
 	// Get a free port for new game server
 	.get("/ports/free", async ({ request }): Promise<ServerManagerResponse<number>> => {
@@ -285,7 +287,7 @@ const app = new Elysia({ adapter: node(), prefix: "/api" })
 	});
 
 // Start the server
-app.listen(port, () => {
+app.listen({ port, tls } as Parameters<typeof app.listen>[0], () => {
 	logger.info({ port }, "Game Server Daemon started");
 });
 
@@ -301,13 +303,17 @@ async function sendHeartbeat(): Promise<void> {
 				"Content-Type": "application/json",
 			},
 			body: JSON.stringify({
+				certificate: tls?.cert,
 				status: health.status,
 				uptime: health.uptime,
 				containersManaged: health.containersManaged,
 			}),
+			redirect: "error",
 			signal: AbortSignal.timeout(10_000),
 		});
 		if (!response.ok) throw new Error(`control plane returned ${response.status}`);
+		const result = await response.json() as { nextSecret?: string; graceSeconds?: number };
+		if (result.nextSecret) authService.rotate(result.nextSecret, result.graceSeconds ?? 3600);
 	} catch (error) {
 		logger.warn({ error: error instanceof Error ? error.message : String(error) }, "Node heartbeat failed");
 	} finally {

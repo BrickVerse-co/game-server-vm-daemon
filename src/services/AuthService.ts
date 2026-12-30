@@ -39,12 +39,13 @@ export class AuthService {
 		if (newSecret.length < 32 || newSecret.includes("\r") || newSecret.includes("\n"))
 			throw new Error("New node secret is invalid");
 		if (this.matches(newSecret, this.state.currentSecret)) return;
-		this.state = {
+		const next = {
 			currentSecret: newSecret,
 			previousSecret: this.state.currentSecret,
 			previousExpiresAt: Date.now() + Math.max(60, Math.min(graceSeconds, 86_400)) * 1000,
 		};
-		this.persist();
+		this.persist(next);
+		this.state = next;
 	}
 
 	private matches(actualValue: string, expectedValue: string): boolean {
@@ -53,10 +54,10 @@ export class AuthService {
 		return actual.length === expected.length && timingSafeEqual(actual, expected);
 	}
 
-	private persist(): void {
+	private persist(state = this.state): void {
 		mkdirSync(dirname(this.statePath), { recursive: true, mode: 0o700 });
 		const temporary = `${this.statePath}.tmp`;
-		writeFileSync(temporary, JSON.stringify(this.state), { mode: 0o600 });
+		writeFileSync(temporary, JSON.stringify(state), { mode: 0o600 });
 		renameSync(temporary, this.statePath);
 	}
 }
